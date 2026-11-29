@@ -5,8 +5,8 @@
 //! Each parser added to the engine gets a property here.
 
 use proptest::prelude::*;
-use silverfish_core::read;
-use silverfish_fixtures::{with_exif, Kind, Order};
+use silverfish_core::{read, tiff, write_unchanged};
+use silverfish_fixtures::{exif, with_exif, Kind, Order};
 
 fn bytes(max: usize) -> impl Strategy<Value = Vec<u8>> {
     prop::collection::vec(any::<u8>(), 0..max)
@@ -31,6 +31,28 @@ fn damaged() -> impl Strategy<Value = Vec<u8>> {
                 file.truncate(cut.index(file.len()));
             }
             file
+        })
+}
+
+/// A real EXIF block with some bytes changed and possibly cut short: the
+/// IFD parser's input at its most plausible.
+fn damaged_block() -> impl Strategy<Value = Vec<u8>> {
+    (
+        prop::sample::select(Order::ALL.to_vec()),
+        prop::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 0..12),
+        prop::option::of(any::<prop::sample::Index>()),
+    )
+        .prop_map(|(order, edits, cut)| {
+            let mut block = exif(order);
+            // Leave the header alone, so the IFDs are what gets exercised.
+            for (at, byte) in edits {
+                let i = 8 + at.index(block.len() - 8);
+                block[i] = byte;
+            }
+            if let Some(cut) = cut {
+                block.truncate(cut.index(block.len()));
+            }
+            block
         })
 }
 
@@ -71,6 +93,58 @@ proptest! {
         if let Ok(doc) = read(&data) {
             let listed: u64 = doc.container.iter().map(|item| item.bytes).sum();
             prop_assert!(listed <= data.len() as u64, "{} > {}", listed, data.len());
+        }
+    }
+
+    /// The IFD parser on any bytes after a valid header: it never panics,
+    /// and every entry it keeps lies inside the block.
+    #[test]
+    fn any_ifd_bytes_are_read_within_the_block(
+        little in any::<bool>(),
+        rest in bytes(300),
+    ) {
+        let mut block = if little { b"II*\0".to_vec() } else { b"MM\0*".to_vec() };
+        block.extend(rest);
+        if let Ok(parsed) = tiff::parse(&block) {
+            for ifd in &parsed.ifds {
+                for entry in &ifd.entries {
+                    let end = entry.value_offset as usize + entry.bytes.len();
+                    prop_assert!(end <= block.len(), "{} > {}", end, block.len());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_damaged_exif_block_never_panics_and_stays_in_bounds(block in damaged_block()) {
+        if let Ok(parsed) = tiff::parse(&block) {
+            prop_assert!(parsed.ifds.len() <= 16);
+            for ifd in &parsed.ifds {
+                for entry in &ifd.entries {
+                    let at = entry.value_offset as usize;
+                    prop_assert_eq!(&block[at..at + entry.bytes.len()], entry.bytes.as_slice());
+                }
+            }
+        }
+    }
+
+    /// A no-op write never panics, and anything it returns is the input,
+    /// byte for byte: a damaged file is refused, never quietly shortened.
+    #[test]
+    fn a_no_op_write_is_the_input_or_a_refusal(data in damaged()) {
+        if let Ok(out) = write_unchanged(&data) {
+            prop_assert_eq!(out, data);
+        }
+    }
+
+    /// Whenever a file reads with nothing unaccounted for, it also writes
+    /// back unchanged: the two checks agree.
+    #[test]
+    fn a_fully_accounted_file_writes_back(data in damaged()) {
+        if let Ok(doc) = read(&data) {
+            if !doc.problems.iter().any(|p| p.contains("outside every segment")) {
+                prop_assert!(write_unchanged(&data).is_ok(), "{:?}", doc.problems);
+            }
         }
     }
 }

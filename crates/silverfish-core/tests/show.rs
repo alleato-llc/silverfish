@@ -120,11 +120,40 @@ fn the_report_names_the_file_and_lists_each_item() {
             doc.container.len()
         )
     );
-    assert_eq!(lines.len(), doc.container.len() + 1);
+    // The container's lines come right after the first.
+    for (line, item) in lines[1..].iter().zip(&doc.container) {
+        assert!(line.trim_start().starts_with(&item.name), "{line}");
+    }
     assert!(
         lines
             .iter()
             .any(|l| l.contains("eXIf") && l.ends_with("Exif")),
         "{lines:?}"
     );
+}
+
+#[test]
+fn a_damaged_marker_never_lets_image_data_vanish_on_write() {
+    // Found by the no-op property: with the 0xFF of the SOS marker damaged,
+    // the container parser skips the whole scan as stray bytes. Reading
+    // must say so, and a rewrite must refuse rather than drop the image.
+    let mut bytes = with_exif(Kind::Jpeg, Order::Little);
+    let sos = bytes
+        .windows(2)
+        .position(|w| w == [0xFF, 0xDA])
+        .expect("a scan");
+    bytes[sos] = 0x00;
+
+    let doc = read(&bytes).unwrap();
+    assert!(
+        doc.problems
+            .iter()
+            .any(|p| p.contains("outside every segment")),
+        "{:?}",
+        doc.problems
+    );
+    assert!(matches!(
+        silverfish_core::write_unchanged(&bytes),
+        Err(Error::Malformed(_))
+    ));
 }

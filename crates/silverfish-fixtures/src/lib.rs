@@ -7,6 +7,8 @@
 //! from the `image` crate. A fixture made with the engine could agree with the
 //! engine's mistakes; one made independently can catch them.
 
+pub mod corpus;
+
 use std::io::Cursor;
 
 use image::{ImageFormat, RgbImage};
@@ -149,8 +151,16 @@ pub fn exif(order: Order) -> Vec<u8> {
     layout(order, &exif_ifds(Vec::new()), &[])
 }
 
-/// One IFD entry's value, by TIFF type.
-enum Value {
+/// The IFDs [`exif`] lays out (IFD0, the Exif IFD, the GPS IFD), for a
+/// test that changes one thing about them and lays them out with
+/// [`layout`].
+pub fn known_ifds() -> Vec<Ifd> {
+    exif_ifds(Vec::new())
+}
+
+/// One IFD entry's value, by TIFF type, for building EXIF blocks with
+/// [`layout`].
+pub enum Field {
     Byte(Vec<u8>),
     Ascii(&'static str),
     Short(Vec<u16>),
@@ -161,41 +171,60 @@ enum Value {
     Ifd(usize),
     /// A LONG holding the offset of the data after the last IFD.
     Tail,
+    /// An entry written exactly as given: its type code, its count and the
+    /// four bytes of its value field. For entries that lie (a count larger
+    /// than the block, an offset outside it, a type TIFF does not define).
+    Raw {
+        /// The type code to store.
+        type_code: u16,
+        /// The count to store.
+        count: u32,
+        /// The value field, stored as is.
+        field: [u8; 4],
+    },
 }
 
-impl Value {
+impl Field {
     fn type_and_count(&self) -> (u16, u32) {
         match self {
-            Value::Byte(v) => (1, v.len() as u32),
-            Value::Ascii(s) => (2, s.len() as u32 + 1),
-            Value::Short(v) => (3, v.len() as u32),
-            Value::Long(v) => (4, v.len() as u32),
-            Value::Rational(v) => (5, v.len() as u32),
-            Value::Undefined(v) => (7, v.len() as u32),
-            Value::Ifd(_) | Value::Tail => (4, 1),
+            Field::Byte(v) => (1, v.len() as u32),
+            Field::Ascii(s) => (2, s.len() as u32 + 1),
+            Field::Short(v) => (3, v.len() as u32),
+            Field::Long(v) => (4, v.len() as u32),
+            Field::Rational(v) => (5, v.len() as u32),
+            Field::Undefined(v) => (7, v.len() as u32),
+            Field::Ifd(_) | Field::Tail => (4, 1),
+            Field::Raw {
+                type_code, count, ..
+            } => (*type_code, *count),
         }
     }
 
     fn encode(&self, order: Order, ifd_offsets: &[u32], tail: u32) -> Vec<u8> {
         match self {
-            Value::Byte(v) | Value::Undefined(v) => v.clone(),
-            Value::Ascii(s) => {
+            Field::Byte(v) | Field::Undefined(v) => v.clone(),
+            Field::Ascii(s) => {
                 let mut b = s.as_bytes().to_vec();
                 b.push(0);
                 b
             }
-            Value::Short(v) => v.iter().flat_map(|&x| order.u16(x)).collect(),
-            Value::Long(v) => v.iter().flat_map(|&x| order.u32(x)).collect(),
-            Value::Rational(v) => v
+            Field::Short(v) => v.iter().flat_map(|&x| order.u16(x)).collect(),
+            Field::Long(v) => v.iter().flat_map(|&x| order.u32(x)).collect(),
+            Field::Rational(v) => v
                 .iter()
                 .flat_map(|&(n, d)| [order.u32(n), order.u32(d)].concat())
                 .collect(),
-            Value::Ifd(i) => order.u32(ifd_offsets[*i]).to_vec(),
-            Value::Tail => order.u32(tail).to_vec(),
+            Field::Ifd(i) => order.u32(ifd_offsets[*i]).to_vec(),
+            Field::Tail => order.u32(tail).to_vec(),
+            Field::Raw { field, .. } => field.to_vec(),
         }
     }
 
+    /// Bytes the value takes outside the entry; a raw entry takes none.
     fn len(&self) -> u32 {
+        if matches!(self, Field::Raw { .. }) {
+            return 4;
+        }
         let (kind, count) = self.type_and_count();
         let unit = match kind {
             1 | 2 | 7 => 1,
@@ -207,32 +236,33 @@ impl Value {
     }
 }
 
-type Ifd = Vec<(u16, Value)>;
+/// One IFD: tags and their fields, in any order ([`layout`] sorts them).
+pub type Ifd = Vec<(u16, Field)>;
 
 /// The three EXIF IFDs, with `extra` entries added to IFD0 (a TIFF file's
 /// image tags).
 fn exif_ifds(extra: Ifd) -> Vec<Ifd> {
     let k = KNOWN;
     let mut ifd0: Ifd = vec![
-        (0x010F, Value::Ascii(k.make)),
-        (0x0110, Value::Ascii(k.model)),
-        (0x0112, Value::Short(vec![k.orientation])),
-        (0x8769, Value::Ifd(1)),
-        (0x8825, Value::Ifd(2)),
+        (0x010F, Field::Ascii(k.make)),
+        (0x0110, Field::Ascii(k.model)),
+        (0x0112, Field::Short(vec![k.orientation])),
+        (0x8769, Field::Ifd(1)),
+        (0x8825, Field::Ifd(2)),
     ];
     ifd0.extend(extra);
     let exif = vec![
-        (0x829A, Value::Rational(vec![k.exposure_time])),
-        (0x829D, Value::Rational(vec![k.f_number])),
-        (0x9000, Value::Undefined(k.exif_version.to_vec())),
-        (0x9003, Value::Ascii(k.date_time_original)),
+        (0x829A, Field::Rational(vec![k.exposure_time])),
+        (0x829D, Field::Rational(vec![k.f_number])),
+        (0x9000, Field::Undefined(k.exif_version.to_vec())),
+        (0x9003, Field::Ascii(k.date_time_original)),
     ];
     let gps = vec![
-        (0x0000, Value::Byte(k.gps_version.to_vec())),
-        (0x0001, Value::Ascii(k.latitude_ref)),
-        (0x0002, Value::Rational(k.latitude.to_vec())),
-        (0x0003, Value::Ascii(k.longitude_ref)),
-        (0x0004, Value::Rational(k.longitude.to_vec())),
+        (0x0000, Field::Byte(k.gps_version.to_vec())),
+        (0x0001, Field::Ascii(k.latitude_ref)),
+        (0x0002, Field::Rational(k.latitude.to_vec())),
+        (0x0003, Field::Ascii(k.longitude_ref)),
+        (0x0004, Field::Rational(k.longitude.to_vec())),
     ];
     vec![ifd0, exif, gps]
 }
@@ -240,7 +270,7 @@ fn exif_ifds(extra: Ifd) -> Vec<Ifd> {
 /// Lay `ifds` out after an 8-byte TIFF header, each followed by the values
 /// too long to sit in its entries, then `tail` (image data, if any). Entries
 /// are written in tag order, as TIFF requires; only IFD0 is in the chain.
-fn layout(order: Order, ifds: &[Ifd], tail: &[u8]) -> Vec<u8> {
+pub fn layout(order: Order, ifds: &[Ifd], tail: &[u8]) -> Vec<u8> {
     let padded = |n: u32| n + n % 2;
     let size = |ifd: &Ifd| -> u32 {
         2 + 12 * ifd.len() as u32
@@ -264,7 +294,7 @@ fn layout(order: Order, ifds: &[Ifd], tail: &[u8]) -> Vec<u8> {
     };
     out.extend(order.u32(8));
     for (i, ifd) in ifds.iter().enumerate() {
-        let mut entries: Vec<&(u16, Value)> = ifd.iter().collect();
+        let mut entries: Vec<&(u16, Field)> = ifd.iter().collect();
         entries.sort_by_key(|(tag, _)| *tag);
         let mut data = Vec::new();
         let mut data_at = offsets[i] + 2 + 12 * entries.len() as u32 + 4;
@@ -301,15 +331,15 @@ fn layout(order: Order, ifds: &[Ifd], tail: &[u8]) -> Vec<u8> {
 fn tiff(order: Order, with_exif: bool) -> Vec<u8> {
     let (w, h) = SIZE;
     let image_tags: Ifd = vec![
-        (0x0100, Value::Long(vec![w])),
-        (0x0101, Value::Long(vec![h])),
-        (0x0102, Value::Short(vec![8, 8, 8])),
-        (0x0103, Value::Short(vec![1])),
-        (0x0106, Value::Short(vec![2])),
-        (0x0111, Value::Tail),
-        (0x0115, Value::Short(vec![3])),
-        (0x0116, Value::Long(vec![h])),
-        (0x0117, Value::Long(vec![w * h * 3])),
+        (0x0100, Field::Long(vec![w])),
+        (0x0101, Field::Long(vec![h])),
+        (0x0102, Field::Short(vec![8, 8, 8])),
+        (0x0103, Field::Short(vec![1])),
+        (0x0106, Field::Short(vec![2])),
+        (0x0111, Field::Tail),
+        (0x0115, Field::Short(vec![3])),
+        (0x0116, Field::Long(vec![h])),
+        (0x0117, Field::Long(vec![w * h * 3])),
     ];
     let ifds = if with_exif {
         exif_ifds(image_tags)
@@ -317,6 +347,17 @@ fn tiff(order: Order, with_exif: bool) -> Vec<u8> {
         vec![image_tags]
     };
     layout(order, &ifds, pixels().as_raw())
+}
+
+/// A file of `kind` carrying `block` as its EXIF, as [`with_exif`] places
+/// it. For [`Kind::Tiff`] the block is the file, and comes back as it is.
+pub fn wrap(kind: Kind, block: &[u8]) -> Vec<u8> {
+    match kind {
+        Kind::Jpeg => jpeg_with_app1(&encode(ImageFormat::Jpeg), block),
+        Kind::Png => png_with_exif(&encode(ImageFormat::Png), block),
+        Kind::WebP => webp_with_exif(&encode(ImageFormat::WebP), block),
+        Kind::Tiff => block.to_vec(),
+    }
 }
 
 /// `jpeg` with an APP1 `Exif` segment holding `exif` inserted right after

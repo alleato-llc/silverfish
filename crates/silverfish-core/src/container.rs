@@ -27,10 +27,37 @@ pub struct ContainerItem {
     pub holds: Option<String>,
 }
 
-/// The container items of `bytes`, already known to be `format`.
-pub fn items(format: Format, bytes: &[u8]) -> Result<Vec<ContainerItem>> {
+/// A file's container, and the EXIF block in it if there is one.
+pub(crate) struct Parsed {
+    pub items: Vec<ContainerItem>,
+    pub exif: Option<ExifBlock>,
+}
+
+/// A TIFF-structured EXIF block and the container item it came from.
+pub(crate) struct ExifBlock {
+    /// The item's name (`APP1`, `eXIf`, `EXIF`), or `file` for a TIFF file,
+    /// which is its own block.
+    pub source: String,
+    pub bytes: Bytes,
+}
+
+/// The `Exif\0\0` header a JPEG's APP1 puts before the TIFF block. Some
+/// writers put it in PNG's and WebP's chunks too, where it does not belong;
+/// it is skipped wherever it is found.
+const EXIF_HEADER: &[u8] = b"Exif\0\0";
+
+/// Parse the container of `bytes`, already known to be `format`.
+pub(crate) fn parse(format: Format, bytes: &[u8]) -> Result<Parsed> {
     let owned = Bytes::copy_from_slice(bytes);
     let malformed = |e: img_parts::Error| Error::Malformed(format!("{format}: {e}"));
+    let block = |source: String, contents: &Bytes| ExifBlock {
+        source,
+        bytes: if contents.starts_with(EXIF_HEADER) {
+            contents.slice(EXIF_HEADER.len()..)
+        } else {
+            contents.clone()
+        },
+    };
     match format {
         Format::Jpeg => {
             let jpeg = Jpeg::from_bytes(owned).map_err(malformed)?;
@@ -41,36 +68,107 @@ pub fn items(format: Format, bytes: &[u8]) -> Result<Vec<ContainerItem>> {
                 bytes: 2,
                 holds: None,
             };
-            Ok(std::iter::once(soi)
+            let items = std::iter::once(soi)
                 .chain(jpeg.segments().iter().map(|s| ContainerItem {
                     name: jpeg_marker_name(s.marker()),
                     bytes: s.len_with_entropy() as u64,
                     holds: jpeg_holds(s.marker(), s.contents()).map(str::to_string),
                 }))
-                .collect())
+                .collect();
+            // The first Exif APP1 is the one readers use.
+            let exif = jpeg
+                .segments()
+                .iter()
+                .find(|s| s.marker() == 0xE1 && s.contents().starts_with(EXIF_HEADER))
+                .map(|s| block("APP1".into(), s.contents()));
+            Ok(Parsed { items, exif })
         }
-        Format::Png => Ok(Png::from_bytes(owned)
-            .map_err(malformed)?
-            .chunks()
-            .iter()
-            .map(|c| ContainerItem {
-                name: fourcc(c.kind()),
-                bytes: c.len() as u64,
-                holds: png_holds(c.kind(), c.contents()).map(str::to_string),
-            })
-            .collect()),
-        Format::WebP => Ok(WebP::from_bytes(owned)
-            .map_err(malformed)?
-            .chunks()
-            .iter()
-            .map(|c| ContainerItem {
-                name: fourcc(c.id()),
-                bytes: u64::from(c.len()),
-                holds: webp_holds(c.id()).map(str::to_string),
-            })
-            .collect()),
-        Format::Tiff => tiff_header(bytes).map(|item| vec![item]),
+        Format::Png => {
+            let png = Png::from_bytes(owned).map_err(malformed)?;
+            let items = png
+                .chunks()
+                .iter()
+                .map(|c| ContainerItem {
+                    name: fourcc(c.kind()),
+                    bytes: c.len() as u64,
+                    holds: png_holds(c.kind(), c.contents()).map(str::to_string),
+                })
+                .collect();
+            let exif = png
+                .chunk_by_type(*b"eXIf")
+                .map(|c| block("eXIf".into(), c.contents()));
+            Ok(Parsed { items, exif })
+        }
+        Format::WebP => {
+            let webp = WebP::from_bytes(owned).map_err(malformed)?;
+            let items = webp
+                .chunks()
+                .iter()
+                .map(|c| ContainerItem {
+                    name: fourcc(c.id()),
+                    bytes: u64::from(c.len()),
+                    holds: webp_holds(c.id()).map(str::to_string),
+                })
+                .collect();
+            let exif = webp
+                .chunk_by_id(*b"EXIF")
+                .and_then(|c| c.content().data())
+                .map(|data| block("EXIF".into(), data));
+            Ok(Parsed { items, exif })
+        }
+        Format::Tiff => Ok(Parsed {
+            items: vec![tiff_header(bytes)?],
+            exif: Some(ExifBlock {
+                source: "file".into(),
+                bytes: Bytes::copy_from_slice(bytes),
+            }),
+        }),
     }
+}
+
+/// Bytes of a `len`-byte file of `format` that no listed item accounts
+/// for. Zero for a file the container parser walked completely; more where
+/// it skipped bytes it could not place.
+pub(crate) fn unaccounted(format: Format, len: u64, items: &[ContainerItem]) -> u64 {
+    // The parts of a file that are not items: PNG's signature, RIFF's own
+    // header. (JPEG's SOI is listed as an item.)
+    let header = match format {
+        Format::Png => 8,
+        Format::WebP => 12,
+        Format::Jpeg | Format::Tiff => 0,
+    };
+    if format == Format::Tiff {
+        // A TIFF file's IFDs and image data are not container items.
+        return 0;
+    }
+    let listed: u64 = items.iter().map(|item| item.bytes).sum();
+    len.saturating_sub(listed + header)
+}
+
+/// The file rebuilt from its parsed container with nothing changed: the
+/// first half of saving, and what the no-op round trip checks. A TIFF file
+/// has no container apart from its IFDs, so its bytes come back as they are.
+pub(crate) fn reassemble(format: Format, bytes: &[u8]) -> Result<Vec<u8>> {
+    let owned = Bytes::copy_from_slice(bytes);
+    let malformed = |e: img_parts::Error| Error::Malformed(format!("{format}: {e}"));
+    Ok(match format {
+        Format::Jpeg => Jpeg::from_bytes(owned)
+            .map_err(malformed)?
+            .encoder()
+            .bytes()
+            .to_vec(),
+        Format::Png => Png::from_bytes(owned)
+            .map_err(malformed)?
+            .encoder()
+            .bytes()
+            .to_vec(),
+        Format::WebP => WebP::from_bytes(owned)
+            .map_err(malformed)?
+            .encoder()
+            .bytes()
+            .to_vec(),
+        Format::Tiff => bytes.to_vec(),
+    })
 }
 
 /// A TIFF file's header: its byte order and where the first IFD is, which

@@ -9,10 +9,15 @@ changes. `README.md` is the user-facing description.
 ## Map
 
 - `crates/silverfish-core`: everything that matters.
-  - The engine: `lib.rs` (`read`: bytes in, `MetadataDoc` out), `format.rs`
-    (which format bytes are, from their signature), `container.rs` (the
-    segments or chunks a file is made of, through img-parts; TIFF's header
-    by hand), `doc.rs` (`MetadataDoc`), `error.rs` (the one `Error`).
+  - The engine: `lib.rs` (`read`: bytes in, `MetadataDoc` out;
+    `write_unchanged`, the no-op write, which refuses rather than return
+    anything but its input), `format.rs` (which format bytes are, from their
+    signature), `container.rs` (the segments or chunks a file is made of,
+    through img-parts; TIFF's header by hand; the EXIF block they hold),
+    `tiff.rs` (the IFD parser: bounded, loop-safe, problems not panics),
+    `value.rs` (typed values), `tags.rs` (names and readings by IFD),
+    `exif.rs` (IFDs to sections), `doc.rs` (`MetadataDoc`, `Section`,
+    `Entry`), `error.rs` (the one `Error`).
   - The shared application layer the frontends call: `files.rs` (the
     services), `report.rs` (the sentences every frontend shows),
     `storage.rs` (`Source`, with `Disk` and `Memory`; `Sink` and atomic
@@ -21,7 +26,10 @@ changes. `README.md` is the user-facing description.
   one-line errors) -> `commands/<name>` (call the service) -> the report or
   JSON on stdout.
 - `crates/silverfish-fixtures`: dev-only. Images in every format with known
-  EXIF (`KNOWN`), built from the specifications. It must not depend on
+  EXIF (`KNOWN`), built from the specifications, and the IFD builder
+  (`layout`, `Field`, `known_ifds`, `wrap`) a test uses to make a block that
+  lies. `cargo run -p silverfish-fixtures --example write_fixtures -- DIR`
+  writes them all out to look at. It must not depend on
   `silverfish-core`: a fixture made with the engine would agree with its
   bugs.
 - Coming, per `PLAN.md`: `silverfish-tui`, `silverfish-gui` (on
@@ -67,9 +75,21 @@ pinned like katydid's; bump it on purpose.
   a test file.
 - Anything that parses bytes it did not write gets a property test in
   `crates/silverfish-core/tests/properties.rs`: no input may panic.
+- Until ExifTool is the oracle (PLAN.md), kamadak-exif checks every EXIF
+  value silverfish reads (`tests/exif.rs`). It hides IFD pointer tags;
+  silverfish keeps them, since the writer has to update them.
+- Text from a file reaches a terminal only through `report::printable`.
 - The real-world corpus is a sibling repo, `../silverfish-corpus`, with no
-  remote. Tests that need it skip with a note when it is absent; CI never
-  has it. Never commit a photo to this repo.
+  remote, listed in its `manifest.tsv` and rebuilt by its `tools/build.py`.
+  Tests reach it through `silverfish_fixtures::corpus::CorpusLoader`, which
+  composes a generic `BlobStore` (`LocalBlobStore` now, S3 later) and checks
+  every file's SHA-256. Tests that need it skip with a note when it is
+  absent; CI never has it. Never commit a photo to this repo.
+- ExifTool is the reading oracle (`tests/exiftool.rs`): every EXIF value it
+  reports, silverfish must read the same, matched by IFD and tag id. Where
+  ExifTool converts a stored value even under `-n`, the test converts
+  silverfish's the same way, one documented case at a time; never loosen it
+  into a tolerance.
 - `[profile.dev.package."*"] opt-level = 3` keeps the image codecs fast
   under `cargo test`; do not remove it.
 - Comments explain why. No fabricated numbers in docs.

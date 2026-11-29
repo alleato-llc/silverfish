@@ -4,13 +4,12 @@ use serde::Serialize;
 
 use crate::container::ContainerItem;
 use crate::format::Format;
+use crate::tiff::IfdKind;
+use crate::value::Value;
 
 /// Everything silverfish knows about one file. Frontends show this and
 /// nothing else, so what a person sees is what the engine read.
-///
-/// So far it lists the container. The metadata sections (EXIF, GPS, IPTC,
-/// XMP, ICC) are added with the IFD model in step 2 of `PLAN.md`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct MetadataDoc {
     /// The file's format.
     pub format: Format,
@@ -18,4 +17,61 @@ pub struct MetadataDoc {
     pub file_bytes: u64,
     /// The segments or chunks the file is made of, in file order.
     pub container: Vec<ContainerItem>,
+    /// The metadata, one section per IFD read (IPTC, XMP and ICC sections
+    /// join later in the build order).
+    pub sections: Vec<Section>,
+    /// What could not be read, in words. A file with problems is still
+    /// shown; these say what is missing from it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<String>,
+}
+
+impl MetadataDoc {
+    /// The first entry named `name` in the section named `section`.
+    pub fn entry(&self, section: &str, name: &str) -> Option<&Entry> {
+        self.sections
+            .iter()
+            .filter(|s| s.name == section)
+            .flat_map(|s| &s.entries)
+            .find(|e| e.name == name)
+    }
+}
+
+/// One IFD's entries.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Section {
+    /// What it is called: `TIFF`, `Exif`, `GPS`, `Interoperability`,
+    /// `Thumbnail` (or `Second image` in a TIFF file).
+    pub name: String,
+    /// Which IFD it was read from.
+    pub ifd: IfdKind,
+    /// The container item that held it (`APP1`, `eXIf`, `EXIF`), or `file`
+    /// for a TIFF file.
+    pub source: String,
+    /// Its entries, in stored order.
+    pub entries: Vec<Entry>,
+}
+
+/// One tag and its value, with where it came from.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Entry {
+    /// The tag number.
+    pub tag: u16,
+    /// Its name, or `Tag 0xNNNN` when it is not a known tag.
+    pub name: String,
+    /// The stored TIFF type (`ASCII`, `RATIONAL`, ...).
+    #[serde(rename = "type")]
+    pub type_name: &'static str,
+    /// The number of items stored.
+    pub count: u32,
+    /// The value, typed.
+    pub value: Value,
+    /// How the value reads to a person.
+    pub display: String,
+    /// Where the value's bytes start, counted from the start of the TIFF
+    /// block in its source.
+    pub offset: u32,
+    /// The value's bytes exactly as stored, for writing back untouched.
+    #[serde(skip)]
+    pub raw: Vec<u8>,
 }
