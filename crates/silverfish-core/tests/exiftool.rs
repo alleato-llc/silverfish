@@ -479,3 +479,73 @@ fn exiftool_reads_every_edit_without_new_warnings_or_a_changed_makernote() {
     assert!(edited > 0, "the corpus has no JPEGs");
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
+
+/// Every Canon value silverfish reads, by ExifTool's name, against
+/// ExifTool's own: both ways, so a value either reader misses shows.
+fn canon_disagreements(name: &str, bytes: &[u8], dir: &Path) -> (Vec<String>, usize) {
+    let doc = read(bytes).unwrap();
+    let path = dir.join("canon.jpg");
+    std::fs::write(&path, bytes).unwrap();
+    let theirs = exiftool_all(&path);
+    let ours: Vec<&Entry> = doc
+        .sections
+        .iter()
+        .filter(|s| s.ifd == IfdKind::MakerNote)
+        .flat_map(|s| &s.entries)
+        .collect();
+    let mut found = Vec::new();
+    for entry in &ours {
+        match theirs.get(&format!("Canon:{}", entry.name)) {
+            None => found.push(format!("{name}: ExifTool has no Canon:{}", entry.name)),
+            Some(t) if !agrees(IfdKind::MakerNote, entry, t, None) => found.push(format!(
+                "{name}: Canon:{}: ExifTool {t}, silverfish {:?}",
+                entry.name, entry.value
+            )),
+            Some(_) => {}
+        }
+    }
+    (found, ours.len())
+}
+
+#[test]
+fn exiftool_and_silverfish_read_the_same_canon_makernote() {
+    if !exiftool_available() {
+        eprintln!("ExifTool is not installed; skipping");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut found = Vec::new();
+    let mut compared = 0;
+    if let Some(corpus) = CorpusLoader::from_env() {
+        let corpus = corpus.unwrap();
+        for entry in corpus.entries().iter().filter(|e| e.group != "broken") {
+            let bytes = corpus.load(entry).unwrap();
+            let (mismatches, n) = canon_disagreements(&entry.key, &bytes, dir.path());
+            found.extend(mismatches);
+            compared += n;
+        }
+    }
+    eprintln!("{compared} Canon values compared");
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+#[test]
+fn exiftool_reads_the_canon_fixture_as_silverfish_does() {
+    // The fixture is checked by ExifTool, not just by silverfish: what it
+    // builds is a Canon MakerNote as ExifTool understands one.
+    if !exiftool_available() {
+        eprintln!("ExifTool is not installed; skipping");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for order in Order::ALL {
+        let name = format!("Canon fixture {order:?}");
+        let (found, compared) = canon_disagreements(
+            &name,
+            &silverfish_fixtures::with_canon_makernote(order),
+            dir.path(),
+        );
+        assert_eq!(compared, 7 + 18, "{name}: every value in the table");
+        assert!(found.is_empty(), "{}", found.join("\n"));
+    }
+}

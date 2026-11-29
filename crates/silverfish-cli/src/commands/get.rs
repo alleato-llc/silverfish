@@ -8,7 +8,7 @@ pub fn run(args: GetArgs) -> Result<(), String> {
     let (tag, entry) = files::get_file(&args.file, &args.tag).map_err(|e| e.to_string())?;
     if args.json {
         let json = serde_json::json!({
-            "tag": report::tag_label(tag),
+            "tag": tag,
             "entry": entry,
         });
         println!("{json}");

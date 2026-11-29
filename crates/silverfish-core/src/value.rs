@@ -9,8 +9,9 @@ use serde::Serialize;
 pub enum Value {
     /// Type 1.
     Byte(Vec<u8>),
-    /// Type 2: NUL-terminated strings (usually one). Bytes that are not
-    /// UTF-8 are shown replaced; the entry's raw bytes are untouched.
+    /// Type 2: the text up to the first NUL, as readers take it. Bytes that
+    /// are not UTF-8 are shown replaced; the entry's raw bytes are
+    /// untouched.
     Ascii(Vec<String>),
     /// Type 3.
     Short(Vec<u16>),
@@ -278,17 +279,15 @@ impl Value {
     }
 }
 
-/// ASCII bytes split at NUL into strings. The trailing NUL ends the last
-/// string; it does not start an empty one.
+/// ASCII bytes read as text: up to the first NUL. That is where readers,
+/// ExifTool among them, end a string, and it matters in practice: makers
+/// write text into fixed-size fields and leave whatever follows the NUL
+/// (Canon's `LensModel` is 70 bytes, often with leftovers past the name).
+/// TIFF allows several NUL-separated strings in one value, which nothing in
+/// the corpus uses; the raw bytes keep everything either way.
 fn ascii_strings(bytes: &[u8]) -> Vec<String> {
-    let trimmed = bytes.strip_suffix(&[0]).unwrap_or(bytes);
-    if trimmed.is_empty() {
-        return vec![String::new()];
-    }
-    trimmed
-        .split(|&b| b == 0)
-        .map(|part| String::from_utf8_lossy(part).into_owned())
-        .collect()
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    vec![String::from_utf8_lossy(&bytes[..end]).into_owned()]
 }
 
 /// UNDEFINED bytes: short printable ones (a version like `0232`) as text,

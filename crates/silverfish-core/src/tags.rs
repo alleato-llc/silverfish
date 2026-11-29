@@ -14,6 +14,8 @@ pub fn name(kind: IfdKind, tag: u16) -> Option<&'static str> {
         IfdKind::Exif => EXIF,
         IfdKind::Gps => GPS,
         IfdKind::Interop => INTEROP,
+        // A maker's tags are named by its MakerNote reader.
+        IfdKind::MakerNote => return None,
     };
     table.iter().find(|(t, _)| *t == tag).map(|(_, n)| *n)
 }

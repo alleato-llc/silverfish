@@ -288,3 +288,45 @@ fn edits_that_cannot_be_made_say_why_and_change_nothing() {
         Some(2)
     );
 }
+
+#[test]
+fn canon_values_are_shown_got_and_never_set() {
+    let dir = workdir();
+    let d = dir.path();
+    std::fs::write(
+        d.join("canon.jpg"),
+        silverfish_fixtures::with_canon_makernote(Order::Little),
+    )
+    .unwrap();
+    let shown = ok(&run_in(d, &["show", "canon.jpg"]));
+    assert!(
+        shown.lines().any(|l| l.starts_with("Canon (7 entries")),
+        "{shown}"
+    );
+    assert!(
+        shown
+            .lines()
+            .any(|l| l.starts_with("Canon camera settings (18 entries")),
+        "{shown}"
+    );
+    assert_eq!(
+        ok(&run_in(d, &["get", "canon.jpg", "Canon:LensModel"])),
+        format!("{}\n", silverfish_fixtures::KNOWN_CANON.lens)
+    );
+    let json: serde_json::Value = serde_json::from_str(&ok(&run_in(
+        d,
+        &["get", "canon.jpg", "canon:serialnumber", "--json"],
+    )))
+    .unwrap();
+    assert_eq!(json["tag"], "Canon:SerialNumber");
+    assert_eq!(json["entry"]["value"]["values"][0], 123_456_789);
+
+    let out = run_in(d, &["set", "canon.jpg", "Canon:OwnerName=x"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("read only"));
+    let out = ok(&run_in(d, &["strip", "canon.jpg", "serials", "--dry-run"]));
+    assert!(
+        out.contains("The MakerNote still holds Canon:OwnerName"),
+        "{out}"
+    );
+}

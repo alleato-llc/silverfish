@@ -229,3 +229,39 @@ proptest! {
         }
     }
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// A Canon MakerNote of any bytes: reading never panics, the file never
+    /// gets a problem from it, and every value read lies in the block.
+    #[test]
+    fn any_canon_makernote_reads_safely(note in bytes(400), order in prop::sample::select(Order::ALL.to_vec())) {
+        let mut ifds = silverfish_fixtures::known_ifds();
+        ifds[1].push((0x927C, silverfish_fixtures::Field::Undefined(note)));
+        let block = silverfish_fixtures::layout(order, &ifds, &[]);
+        let doc = read(&silverfish_fixtures::wrap(Kind::Jpeg, &block)).unwrap();
+        prop_assert!(doc.problems.is_empty(), "{:?}", doc.problems);
+        for section in doc.sections.iter().filter(|s| s.ifd == silverfish_core::IfdKind::MakerNote) {
+            for e in &section.entries {
+                let at = e.offset as usize;
+                prop_assert_eq!(&block[at..at + e.raw.len()], e.raw.as_slice());
+            }
+        }
+    }
+
+    /// The Canon fixture with bytes of its MakerNote changed: still no panic.
+    #[test]
+    fn a_damaged_canon_makernote_reads_safely(
+        order in prop::sample::select(Order::ALL.to_vec()),
+        edits in prop::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 1..16),
+    ) {
+        let mut bytes = silverfish_fixtures::with_canon_makernote(order);
+        let note = read(&bytes).unwrap().entry("Exif", "MakerNote").unwrap().clone();
+        let start = bytes.windows(6).position(|w| w == b"Exif\0\0").unwrap() + 6 + note.offset as usize;
+        for (at, byte) in edits {
+            bytes[start + at.index(note.raw.len())] = byte;
+        }
+        let _ = read(&bytes);
+    }
+}

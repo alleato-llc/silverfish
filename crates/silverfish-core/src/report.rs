@@ -11,7 +11,6 @@ use std::path::Path;
 
 use crate::compare::Change;
 use crate::doc::{Entry, MetadataDoc};
-use crate::edit::TagRef;
 use crate::files::{Backup, EditReport, Saved};
 
 /// The longest value `show` prints on one line; the rest is elided. JSON
@@ -75,6 +74,9 @@ pub fn show_lines(doc: &MetadataDoc, path: &Path) -> Vec<String> {
                 elide(&printable(&entry.display))
             ));
         }
+        for problem in &section.problems {
+            lines.push(format!("  (could not read: {})", printable(problem)));
+        }
     }
     if doc.sections.is_empty() {
         lines.push(String::new());
@@ -110,11 +112,16 @@ pub fn change_line(change: &Change) -> String {
 /// the result went.
 pub fn edit_lines(report: &EditReport, path: &Path) -> Vec<String> {
     let file = printable(&path.display().to_string());
+    // Notes come first when nothing changed: they may say why (serials
+    // that only the MakerNote holds).
+    let notes = report.notes.iter().map(|n| format!("Note: {n}"));
     if report.changes.is_empty() {
-        return vec![format!("Nothing to change in {file}; it was not written.")];
+        let mut lines: Vec<String> = notes.collect();
+        lines.push(format!("Nothing to change in {file}; it was not written."));
+        return lines;
     }
     let mut lines: Vec<String> = report.changes.iter().map(change_line).collect();
-    lines.extend(report.notes.iter().map(|n| format!("Note: {n}")));
+    lines.extend(notes);
     let n = report.changes.len();
     let changes = format!("{n} {}", if n == 1 { "change" } else { "changes" });
     lines.push(match &report.saved {
@@ -169,11 +176,6 @@ pub fn diff_lines(a: &Path, b: &Path, changes: &[Change]) -> Vec<String> {
     )];
     lines.extend(changes.iter().map(change_line));
     lines
-}
-
-/// The line naming a tag for a person: `Exif:DateTimeOriginal`.
-pub fn tag_label(tag: TagRef) -> String {
-    tag.label()
 }
 
 /// Text from a file made safe to show: control characters, and the

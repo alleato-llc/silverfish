@@ -16,7 +16,9 @@ changes. `README.md` is the user-facing description.
     through img-parts; TIFF's header by hand; the EXIF block they hold),
     `tiff.rs` (the IFD parser: bounded, loop-safe, problems not panics),
     `value.rs` (typed values), `tags.rs` (names and readings by IFD),
-    `exif.rs` (IFDs to sections), `doc.rs` (`MetadataDoc`, `Section`,
+    `exif.rs` (IFDs to sections), `makernote.rs` (the `MakerNote` trait
+    and its registry, chosen by `Make`; Canon, read only), `doc.rs`
+    (`MetadataDoc`, `Section`,
     `Entry`), `error.rs` (the one `Error`), `edit.rs` (ops, tag
     references, text to typed values), `writer.rs` (the EXIF block written
     without moving anything), `compare.rs` (what differs between two
@@ -76,6 +78,13 @@ pinned like katydid's; bump it on purpose.
   thumbnail is unchanged, and the named entries hold what was asked. A
   failure is `Error::Verification`, a silverfish bug.
 - **Removed data is zeroed**, where nothing else in the block points at it.
+- **MakerNotes are read, never written.** A maker's reader (`makernote.rs`)
+  only turns bytes into sections; maker values cannot be set, and diff and
+  verify leave maker sections out, since the MakerNote's raw bytes are
+  compared already. A MakerNote that does not decode is a problem on its
+  own section, never on the file: it must not block editing the rest.
+  Names follow ExifTool's; every value is checked against ExifTool's
+  `Canon` group (`tests/exiftool.rs`).
 - **The first save keeps the original as `.bak`**, and a later save never
   replaces an existing `.bak`; `restore` renames it back. Unless the user
   turned backups off.
