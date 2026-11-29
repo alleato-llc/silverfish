@@ -20,7 +20,7 @@ pub const PACKET: &str = r#"<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?
     xmlns:xmpRights="http://ns.adobe.com/xap/1.0/rights/"
     xmp:CreatorTool="Fixture &amp; Co"
     xmp:CreateDate="2020-02-20T20:20:20+01:00">
-   <ph:City>Gen&#xE8;ve</ph:City>
+   <ph:City>Gen&#232;ve</ph:City>
    <dc:subject>
     <rdf:Bag>
      <rdf:li>lake</rdf:li>

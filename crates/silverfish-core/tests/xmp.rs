@@ -2,7 +2,7 @@
 //! every shape of value, and nothing in a packet can make reading fail.
 
 use silverfish_core::edit::parse_assignment;
-use silverfish_core::{edit, read, Error, IfdKind, MetadataDoc, Op, Preset};
+use silverfish_core::{edit, read, IfdKind, MetadataDoc, Op, Preset};
 use silverfish_fixtures::xmp::{jpeg_with_extended_xmp, with_xmp, EXTENDED, KNOWN_XMP, PACKET};
 use silverfish_fixtures::Kind;
 
@@ -99,7 +99,7 @@ fn a_packet_that_is_not_xmp_is_a_problem_of_its_own() {
 }
 
 #[test]
-fn xmp_is_kept_through_edits_and_read_only() {
+fn xmp_is_kept_through_other_edits() {
     for (what, bytes) in files() {
         let before = read(&bytes).unwrap();
         let op = parse_assignment(&before, "Artist=Ana Ruiz").unwrap();
@@ -112,10 +112,6 @@ fn xmp_is_kept_through_edits_and_read_only() {
                 .collect::<Vec<_>>()
         };
         assert_eq!(xmp(&after), xmp(&before), "{what}");
-        assert!(matches!(
-            parse_assignment(&before, "XMP-dc:title=x"),
-            Err(Error::InvalidEdit(w)) if w.contains("read only")
-        ));
         // Strip all removes it with the rest.
         let stripped = read(&edit(&bytes, &[Op::Strip(Preset::All)]).unwrap().bytes).unwrap();
         assert!(xmp(&stripped).is_empty(), "{what}");
@@ -135,4 +131,14 @@ fn diff_shows_what_differs_in_xmp() {
     assert_eq!(changes.len(), 1, "{changes:?}");
     assert_eq!(changes[0].name, "CreatorContactInfo/CiAdrCity");
     assert_eq!(changes[0].after.as_deref(), Some("Bern"));
+}
+
+#[test]
+fn character_references_read_in_either_base() {
+    let packet = PACKET.replace("Gen&#232;ve", "Gen&#xE8;ve &#x4E2D; &#20013;");
+    let doc = silverfish_core::read(&with_xmp(Kind::Jpeg, &packet, false)).unwrap();
+    assert_eq!(
+        doc.entry("XMP-photoshop", "City").unwrap().display,
+        "Genève 中 中"
+    );
 }

@@ -76,9 +76,10 @@ pub struct SaveArgs {
 pub struct SetArgs {
     /// The image: JPEG, PNG, WebP or TIFF.
     pub file: PathBuf,
-    /// TAG=VALUE, one or more: EXIF tags, or IPTC datasets in a JPEG or
-    /// TIFF (IPTC:Keywords="one, two" for a list, IPTC:DateCreated=2026:11:29).
-    /// XMP is read only.
+    /// TAG=VALUE, one or more: EXIF tags, IPTC datasets in a JPEG or TIFF
+    /// (IPTC:Keywords="one, two" for a list, IPTC:DateCreated=2026:11:29),
+    /// or XMP properties by group and path (XMP-dc:title=Evening,
+    /// XMP-dc:subject="lake, boats", XMP-iptcCore:CreatorContactInfo/CiAdrCity=Basel).
     #[arg(required = true, value_name = "TAG=VALUE")]
     pub assignments: Vec<String>,
     #[command(flatten)]

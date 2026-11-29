@@ -351,8 +351,20 @@ fn webp_rebuilt(bytes: &[u8], change: ExifChange, strip_all: bool) -> Result<Vec
         chunks.retain(|c| webp_kept_by_strip_all(c.id()));
     }
 
-    // The VP8X header: there must be one if any chunk needs the extended
-    // format, and its EXIF and XMP flags must say which of those it has.
+    webp_fix_vp8x(chunks, dimensions)?;
+    Ok(webp.encoder().bytes().to_vec())
+}
+
+/// A WebP's VP8X header made to fit its chunks: there must be one if any
+/// chunk needs the extended format, and its EXIF and XMP flags must say
+/// which of those it has. `dimensions` is the image's size, for a header
+/// made new.
+fn webp_fix_vp8x(
+    chunks: &mut Vec<img_parts::riff::RiffChunk>,
+    dimensions: Option<(u32, u32)>,
+) -> Result<()> {
+    use img_parts::riff::{RiffChunk, RiffContent};
+    let malformed = |why: &str| Error::Malformed(format!("WebP: {why}"));
     let has = |id: &[u8; 4]| chunks.iter().any(|c| c.id() == *id);
     let (exif, xmp) = (has(b"EXIF"), has(b"XMP "));
     match chunks.iter().position(|c| c.id() == *b"VP8X") {
@@ -394,7 +406,7 @@ fn webp_rebuilt(bytes: &[u8], change: ExifChange, strip_all: bool) -> Result<Vec
         }
         None => {}
     }
-    Ok(webp.encoder().bytes().to_vec())
+    Ok(())
 }
 
 /// The `alpha_is_used` bit of a VP8L bitstream: after its signature byte,
@@ -418,12 +430,15 @@ pub(crate) fn webp_vp8x(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
 /// (and a WebP's VP8X header, which is checked on its own), and with
 /// `strip`, apart from what `strip all` removes, and with `iptc`, apart from
 /// a JPEG's Photoshop APP13 (whose other resources are checked on their
-/// own): what an edit must leave byte for byte.
+/// own), and with `xmp`, apart from the XMP packet's segment or chunk
+/// (whose untouched properties are checked on their own): what an edit
+/// must leave byte for byte.
 pub(crate) fn untouched(
     format: Format,
     bytes: &[u8],
     strip: bool,
     iptc: bool,
+    xmp: bool,
 ) -> Result<Vec<Vec<u8>>> {
     let owned = Bytes::copy_from_slice(bytes);
     let malformed = |e: img_parts::Error| Error::Malformed(format!("{format}: {e}"));
@@ -436,6 +451,7 @@ pub(crate) fn untouched(
             .filter(|s| {
                 !(iptc && s.marker() == 0xED && s.contents().starts_with(photoshop::HEADER))
             })
+            .filter(|s| !(xmp && s.marker() == 0xE1 && s.contents().starts_with(XMP_HEADER)))
             .filter(|s| !strip || kept_by_strip_all(s.marker()))
             .map(|s| s.clone().encoder().bytes().to_vec())
             .collect(),
@@ -444,6 +460,7 @@ pub(crate) fn untouched(
             .chunks()
             .iter()
             .filter(|c| c.kind() != *b"eXIf")
+            .filter(|c| !(xmp && c.kind() == *b"iTXt" && c.contents().starts_with(XMP_KEYWORD)))
             .filter(|c| !strip || png_kept_by_strip_all(c.kind()))
             .map(|c| c.clone().encoder().bytes().to_vec())
             .collect(),
@@ -452,6 +469,7 @@ pub(crate) fn untouched(
             .chunks()
             .iter()
             .filter(|c| c.id() != *b"EXIF" && c.id() != *b"VP8X")
+            .filter(|c| !(xmp && c.id() == *b"XMP "))
             .filter(|c| !strip || webp_kept_by_strip_all(c.id()))
             .map(|c| c.clone().encoder().bytes().to_vec())
             .collect(),
@@ -945,6 +963,94 @@ fn png_itxt_text(contents: &[u8]) -> std::result::Result<Vec<u8>, String> {
         }
         _ => Err(format!(
             "the iTXt chunk's compression ({flag}, {method}) is not one PNG defines"
+        )),
+    }
+}
+
+/// `bytes`, a JPEG, PNG or WebP, with `packet` as its XMP: the packet
+/// replaced where it is, or added where readers look for it (a JPEG's
+/// APP1 after the Exif one, a PNG's iTXt before its image data, a WebP's
+/// `XMP ` chunk last, with the VP8X header saying so). A PNG packet is
+/// written uncompressed.
+pub(crate) fn with_xmp(format: Format, bytes: &[u8], packet: &[u8]) -> Result<Vec<u8>> {
+    let owned = Bytes::copy_from_slice(bytes);
+    let malformed = |e: img_parts::Error| Error::Malformed(format!("{format}: {e}"));
+    match format {
+        Format::Jpeg => {
+            use img_parts::jpeg::JpegSegment;
+            let mut contents = XMP_HEADER.to_vec();
+            contents.extend(packet);
+            if contents.len() > MAX_SEGMENT {
+                return Err(Error::InvalidEdit(format!(
+                    "the XMP would grow to {} bytes, more than one JPEG segment holds ({MAX_SEGMENT}); silverfish does not write Extended XMP",
+                    contents.len()
+                )));
+            }
+            let mut jpeg = Jpeg::from_bytes(owned).map_err(malformed)?;
+            let segments = jpeg.segments_mut();
+            let segment = JpegSegment::new_with_contents(0xE1, Bytes::from(contents));
+            match segments
+                .iter()
+                .position(|s| s.marker() == 0xE1 && s.contents().starts_with(XMP_HEADER))
+            {
+                Some(at) => segments[at] = segment,
+                None => {
+                    let at = segments
+                        .iter()
+                        .rposition(|s| s.marker() == 0xE1 && s.contents().starts_with(EXIF_HEADER))
+                        .map(|i| i + 1)
+                        .unwrap_or_else(|| {
+                            segments.iter().take_while(|s| s.marker() == 0xE0).count()
+                        });
+                    segments.insert(at, segment);
+                }
+            }
+            Ok(jpeg.encoder().bytes().to_vec())
+        }
+        Format::Png => {
+            use img_parts::png::PngChunk;
+            let mut png = Png::from_bytes(owned).map_err(malformed)?;
+            let chunks = png.chunks_mut();
+            let is_xmp = |c: &PngChunk| {
+                c.kind() == *b"iTXt"
+                    && c.contents().starts_with(XMP_KEYWORD)
+                    && c.contents().get(XMP_KEYWORD.len()) == Some(&0)
+            };
+            let at = chunks.iter().position(is_xmp);
+            // Uncompressed, as the XMP specification requires of PNG, so
+            // Adobe's readers find it: a compressed packet is read, but
+            // written back plain.
+            let mut contents = XMP_KEYWORD.to_vec();
+            contents.extend([0, 0, 0, 0, 0]);
+            contents.extend(packet);
+            let chunk = PngChunk::new(*b"iTXt", Bytes::from(contents));
+            match at {
+                Some(at) => chunks[at] = chunk,
+                None => {
+                    let at = chunks
+                        .iter()
+                        .position(|c| c.kind() == *b"IDAT")
+                        .unwrap_or(chunks.len());
+                    chunks.insert(at, chunk);
+                }
+            }
+            Ok(png.encoder().bytes().to_vec())
+        }
+        Format::WebP => {
+            use img_parts::riff::{RiffChunk, RiffContent};
+            let mut webp = WebP::from_bytes(owned).map_err(malformed)?;
+            let dimensions = webp.dimensions();
+            let chunks = webp.chunks_mut();
+            let chunk = RiffChunk::new(*b"XMP ", RiffContent::Data(Bytes::copy_from_slice(packet)));
+            match chunks.iter().position(|c| c.id() == *b"XMP ") {
+                Some(at) => chunks[at] = chunk,
+                None => chunks.push(chunk),
+            }
+            webp_fix_vp8x(chunks, dimensions)?;
+            Ok(webp.encoder().bytes().to_vec())
+        }
+        Format::Tiff => Err(Error::InvalidEdit(
+            "a TIFF's XMP is an IFD0 tag, written with the EXIF".into(),
         )),
     }
 }

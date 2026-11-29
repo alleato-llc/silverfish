@@ -298,3 +298,18 @@ fn growing_past_one_segment_is_refused() {
     );
     let _ = exif(Order::Little);
 }
+
+#[test]
+fn stripping_a_file_without_exif_adds_none() {
+    for kind in [Kind::Jpeg, Kind::Png, Kind::WebP] {
+        let original = plain(kind);
+        for preset in [Preset::Gps, Preset::Serials] {
+            let out = edit(&original, &[Op::Strip(preset)]).unwrap();
+            assert!(out.changes.is_empty(), "{kind:?}");
+            assert_eq!(
+                out.bytes, original,
+                "{kind:?} {preset:?}: something was added"
+            );
+        }
+    }
+}
