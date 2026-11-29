@@ -31,6 +31,7 @@ fn rank(ifd: IfdKind) -> u8 {
         IfdKind::Gps => 2,
         IfdKind::Interop => 3,
         IfdKind::Ifd1 => 4,
+        IfdKind::MakerNote => 5,
     }
 }
 
@@ -39,6 +40,9 @@ pub(crate) fn entries(doc: &MetadataDoc) -> BTreeMap<(u8, u16), (IfdKind, &Entry
     doc.sections
         .iter()
         .flat_map(|s| s.entries.iter().map(move |e| (s.ifd, e)))
+        // A MakerNote's values are read from its bytes, which the Exif
+        // entry already compares; and they are never edited.
+        .filter(|(ifd, _)| *ifd != IfdKind::MakerNote)
         .filter(|(ifd, e)| {
             !TagRef {
                 ifd: *ifd,

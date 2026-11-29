@@ -281,7 +281,12 @@ Each step has an exit criterion; the next starts only when it holds.
    table matches ExifTool's `Canon` group on the corpus's Canon MakerNote
    (EOS 7D Mark II; more Canon bodies were considered and set aside), the
    Canon parser has a property test, and a fixture builds a Canon-style
-   MakerNote so the tests do not rest on one corpus file.
+   MakerNote so the tests do not rest on one corpus file. **Done:** 7
+   top-level tags and 18 camera settings, all matching ExifTool on the 7D
+   Mark II and on the fixture in both byte orders (ExifTool confirming the
+   fixture is a real Canon MakerNote). Found on the way: ExifTool reads
+   lens codes and focal lengths unsigned and the other settings signed, and
+   ends text at its first NUL; silverfish does the same.
 5. **PNG and WebP** through img-parts (eXIf, iTXt XMP; WebP `EXIF` and
    `XMP ` chunks, VP8X flags). Exit: the round-trip and verify tests pass for
    both.

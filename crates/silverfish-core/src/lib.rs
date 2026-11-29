@@ -21,6 +21,7 @@ pub mod error;
 mod exif;
 pub mod files;
 pub mod format;
+pub mod makernote;
 pub mod report;
 pub mod settings;
 pub mod storage;
@@ -168,6 +169,27 @@ pub fn edit(bytes: &[u8], ops: &[Op]) -> Result<Edited> {
         notes.push(
             "The MakerNote is kept byte for byte, but tools decode it by Make and Model: with them changed, some of its values may no longer read.".into(),
         );
+    }
+    // What strip serials leaves: a maker's MakerNote can hold serials of
+    // its own, kept byte for byte with the rest of it.
+    if ops.contains(&Op::Strip(Preset::Serials)) {
+        let held: Vec<String> = after
+            .sections
+            .iter()
+            .filter(|s| s.ifd == IfdKind::MakerNote)
+            .flat_map(|s| s.entries.iter().map(move |e| (s, e)))
+            .filter(|(_, e)| {
+                makernote::CANON_SERIAL_TAGS.contains(&e.name.as_str())
+                    && !e.display.trim().is_empty()
+            })
+            .map(|(s, e)| format!("{}:{}", s.name, e.name))
+            .collect();
+        if !held.is_empty() {
+            notes.push(format!(
+                "The MakerNote still holds {}, which strip serials cannot reach without rewriting it; strip all removes the MakerNote whole.",
+                held.join(", ")
+            ));
+        }
     }
     Ok(Edited {
         changes: diff(&before, &after),

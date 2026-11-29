@@ -28,6 +28,9 @@ pub enum IfdKind {
     Gps,
     /// The Interoperability IFD, from the Exif IFD's tag 0xA005.
     Interop,
+    /// A camera maker's IFD inside the Exif IFD's MakerNote (0x927C), read
+    /// by that maker's [`crate::makernote::MakerNote`]. Read only.
+    MakerNote,
 }
 
 /// Tags whose value is the offset of another IFD, and which IFD it is.
@@ -141,6 +144,19 @@ pub fn parse(block: &[u8]) -> Result<Tiff> {
         queue.extend(next.into_iter().rev());
     }
     Ok(tiff)
+}
+
+/// One IFD at `offset` in `block`, outside the chain from IFD0: a maker's
+/// IFD inside a MakerNote, whose offsets count from the same TIFF header.
+/// The same bounds as [`parse`]; what cannot be read is a problem, and an
+/// IFD that is not there at all is `None`.
+pub fn parse_ifd_at(
+    block: &[u8],
+    little: bool,
+    offset: u32,
+    problems: &mut Vec<String>,
+) -> Option<Ifd> {
+    Reader { block, little }.ifd(IfdKind::MakerNote, offset, problems)
 }
 
 struct Reader<'a> {

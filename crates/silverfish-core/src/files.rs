@@ -211,8 +211,31 @@ pub fn restore_file(path: &Path) -> Result<PathBuf> {
     restore_with(&Disk, path)
 }
 
-/// One tag of `path`, named as a person names it.
-pub fn get_with(source: &dyn Source, path: &Path, tag: &str) -> Result<(TagRef, Entry)> {
+/// One tag of `path`, named as a person names it, and its label:
+/// `Exif:DateTimeOriginal`, or a maker's value such as `Canon:LensModel`.
+pub fn get_with(source: &dyn Source, path: &Path, tag: &str) -> Result<(String, Entry)> {
+    let missing = |label: &str| Error::InvalidEdit(format!("{}: has no {label}", path.display()));
+    // A maker's values are found by name in that maker's sections.
+    if let Some((maker, name)) = tag.split_once(':') {
+        if let Some(reader) = crate::makernote::MAKERS
+            .iter()
+            .find(|m| m.maker().eq_ignore_ascii_case(maker.trim()))
+        {
+            let doc = show_with(source, path)?;
+            let label = format!("{}:{}", reader.maker(), name.trim());
+            return doc
+                .sections
+                .iter()
+                .filter(|s| {
+                    s.ifd == crate::tiff::IfdKind::MakerNote && s.name.starts_with(reader.maker())
+                })
+                .flat_map(|s| &s.entries)
+                .find(|e| e.name.eq_ignore_ascii_case(name.trim()))
+                .cloned()
+                .map(|e| (format!("{}:{}", reader.maker(), e.name), e))
+                .ok_or_else(|| missing(&label));
+        }
+    }
     let r = TagRef::parse(tag)?;
     let doc = show_with(source, path)?;
     doc.sections
@@ -221,12 +244,12 @@ pub fn get_with(source: &dyn Source, path: &Path, tag: &str) -> Result<(TagRef, 
         .flat_map(|s| &s.entries)
         .find(|e| e.tag == r.tag)
         .cloned()
-        .map(|e| (r, e))
-        .ok_or_else(|| Error::InvalidEdit(format!("{}: has no {}", path.display(), r.label())))
+        .map(|e| (r.label(), e))
+        .ok_or_else(|| missing(&r.label()))
 }
 
 /// [`get_with`] on the filesystem.
-pub fn get_file(path: &Path, tag: &str) -> Result<(TagRef, Entry)> {
+pub fn get_file(path: &Path, tag: &str) -> Result<(String, Entry)> {
     get_with(&Disk, path, tag)
 }
 

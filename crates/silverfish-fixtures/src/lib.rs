@@ -118,6 +118,92 @@ pub fn with_exif(kind: Kind, order: Order) -> Vec<u8> {
     }
 }
 
+/// The values of the Canon MakerNote in [`with_canon_makernote`].
+pub struct KnownCanon {
+    /// 0x0006 CanonImageType.
+    pub image_type: &'static str,
+    /// 0x0007 CanonFirmwareVersion.
+    pub firmware: &'static str,
+    /// 0x0009 OwnerName.
+    pub owner: &'static str,
+    /// 0x000C SerialNumber.
+    pub serial: u32,
+    /// 0x0010 CanonModelID.
+    pub model_id: u32,
+    /// 0x0095 LensModel, written into a fixed 70-byte field as Canon does,
+    /// with leftover bytes after its NUL.
+    pub lens: &'static str,
+    /// 0x0096 InternalSerialNumber.
+    pub internal_serial: &'static str,
+    /// 0x0001 CameraSettings, by position (position 0 is its size in bytes).
+    pub camera_settings: [i16; 25],
+}
+
+/// The Canon MakerNote's values.
+pub const KNOWN_CANON: KnownCanon = KnownCanon {
+    image_type: "Canon EOS R6",
+    firmware: "Firmware Version 1.5.0",
+    owner: "Ana Ruiz",
+    serial: 123_456_789,
+    model_id: 0x8000_0453,
+    lens: "RF24-105mm F4 L IS USM",
+    internal_serial: "AB1234567",
+    camera_settings: [
+        50,
+        2,
+        0,
+        4,
+        0,
+        0,
+        -1,
+        1,
+        -1,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        -1,
+        0,
+        3,
+        2,
+        -1,
+        0,
+        -1,
+        61182u16 as i16,
+        105,
+        24,
+    ],
+};
+
+/// A JPEG whose EXIF carries a Canon MakerNote holding [`KNOWN_CANON`],
+/// laid out as Canon writes it: an IFD with no header, its offsets counted
+/// from the TIFF header.
+pub fn with_canon_makernote(order: Order) -> Vec<u8> {
+    let k = KNOWN_CANON;
+    let mut lens = k.lens.as_bytes().to_vec();
+    lens.resize(70, 0);
+    lens[60..64].copy_from_slice(b"\xff\x10\xa0\x01"); // leftovers past the NUL
+    let canon: Ifd = vec![
+        (
+            0x0001,
+            Field::Short(k.camera_settings.iter().map(|&v| v as u16).collect()),
+        ),
+        (0x0006, Field::Ascii(k.image_type)),
+        (0x0007, Field::Ascii(k.firmware)),
+        (0x0009, Field::Ascii(k.owner)),
+        (0x000C, Field::Long(vec![k.serial])),
+        (0x0010, Field::Long(vec![k.model_id])),
+        (0x0095, Field::AsciiBytes(lens)),
+        (0x0096, Field::Ascii(k.internal_serial)),
+    ];
+    let mut ifds = known_ifds();
+    ifds[1].push((0x927C, Field::Embedded(3)));
+    ifds.push(canon);
+    wrap(Kind::Jpeg, &layout(order, &ifds, &[]))
+}
+
 /// A fixture of `kind` with no metadata at all.
 pub fn plain(kind: Kind) -> Vec<u8> {
     match kind {
@@ -163,6 +249,9 @@ pub fn known_ifds() -> Vec<Ifd> {
 pub enum Field {
     Byte(Vec<u8>),
     Ascii(&'static str),
+    /// ASCII written from exactly these bytes, NULs and all: a fixed-size
+    /// field as makers fill it.
+    AsciiBytes(Vec<u8>),
     Short(Vec<u16>),
     Long(Vec<u32>),
     Rational(Vec<(u32, u32)>),
@@ -171,6 +260,10 @@ pub enum Field {
     Ifd(usize),
     /// A LONG holding the offset of the data after the last IFD.
     Tail,
+    /// An UNDEFINED value whose bytes are another IFD of the same layout,
+    /// as a Canon MakerNote is: the entry points at that IFD, which keeps
+    /// offsets counted from the TIFF header like every other IFD.
+    Embedded(usize),
     /// An entry written exactly as given: its type code, its count and the
     /// four bytes of its value field. For entries that lie (a count larger
     /// than the block, an offset outside it, a type TIFF does not define).
@@ -189,11 +282,14 @@ impl Field {
         match self {
             Field::Byte(v) => (1, v.len() as u32),
             Field::Ascii(s) => (2, s.len() as u32 + 1),
+            Field::AsciiBytes(b) => (2, b.len() as u32),
             Field::Short(v) => (3, v.len() as u32),
             Field::Long(v) => (4, v.len() as u32),
             Field::Rational(v) => (5, v.len() as u32),
             Field::Undefined(v) => (7, v.len() as u32),
             Field::Ifd(_) | Field::Tail => (4, 1),
+            // The count is the embedded IFD's size, filled in by `layout`.
+            Field::Embedded(_) => (7, 0),
             Field::Raw {
                 type_code, count, ..
             } => (*type_code, *count),
@@ -202,7 +298,7 @@ impl Field {
 
     fn encode(&self, order: Order, ifd_offsets: &[u32], tail: u32) -> Vec<u8> {
         match self {
-            Field::Byte(v) | Field::Undefined(v) => v.clone(),
+            Field::Byte(v) | Field::Undefined(v) | Field::AsciiBytes(v) => v.clone(),
             Field::Ascii(s) => {
                 let mut b = s.as_bytes().to_vec();
                 b.push(0);
@@ -214,7 +310,7 @@ impl Field {
                 .iter()
                 .flat_map(|&(n, d)| [order.u32(n), order.u32(d)].concat())
                 .collect(),
-            Field::Ifd(i) => order.u32(ifd_offsets[*i]).to_vec(),
+            Field::Ifd(i) | Field::Embedded(i) => order.u32(ifd_offsets[*i]).to_vec(),
             Field::Tail => order.u32(tail).to_vec(),
             Field::Raw { field, .. } => field.to_vec(),
         }
@@ -222,7 +318,7 @@ impl Field {
 
     /// Bytes the value takes outside the entry; a raw entry takes none.
     fn len(&self) -> u32 {
-        if matches!(self, Field::Raw { .. }) {
+        if matches!(self, Field::Raw { .. } | Field::Embedded(_)) {
             return 4;
         }
         let (kind, count) = self.type_and_count();
@@ -300,7 +396,10 @@ pub fn layout(order: Order, ifds: &[Ifd], tail: &[u8]) -> Vec<u8> {
         let mut data_at = offsets[i] + 2 + 12 * entries.len() as u32 + 4;
         out.extend(order.u16(entries.len() as u16));
         for (tag, value) in entries {
-            let (kind, count) = value.type_and_count();
+            let (kind, count) = match value {
+                Field::Embedded(i) => (7, size(&ifds[*i])),
+                _ => value.type_and_count(),
+            };
             let bytes = value.encode(order, &offsets, tail_at);
             out.extend(order.u16(*tag));
             out.extend(order.u16(kind));

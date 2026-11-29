@@ -6,7 +6,9 @@ pixel, and anything it does not understand kept exactly as it was. A command
 line, a terminal UI and a desktop window, sharing one engine.
 
 **Status: early.** `silverfish show` reads JPEG, PNG, WebP and TIFF files:
-their container, segment by segment, and their EXIF, every value typed.
+their container, segment by segment, and their EXIF, every value typed,
+with a Canon MakerNote's values (lens, serial numbers, firmware, owner,
+camera settings) read out too.
 JPEG files can be edited: set, remove and strip EXIF, with the original kept
 as a `.bak` the first time. PNG, WebP and TIFF editing, IPTC and XMP come
 next; [PLAN.md](PLAN.md) has the design and the build order.
@@ -86,6 +88,10 @@ crafted value cannot drive your terminal.
 - Tools decode a MakerNote by Make and Model, so changing those can make its
   values unreadable even though its bytes are kept; silverfish says so when
   it happens.
+- **MakerNotes are read, never written.** Canon's values show in `show` and
+  `get Canon:LensModel`, but cannot be set. `strip serials` removes the
+  standard EXIF serials and says which serials a Canon MakerNote still
+  holds; only `strip all` removes those, with the whole MakerNote.
 
 Results go to stdout and errors to stderr, as one line starting
 `silverfish: `. The exit status is 0 on success, 1 on failure and 2 for a

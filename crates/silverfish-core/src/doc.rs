@@ -50,6 +50,11 @@ pub struct Section {
     pub source: String,
     /// Its entries, in stored order.
     pub entries: Vec<Entry>,
+    /// What could not be read in this section alone. Only a maker's section
+    /// has these: a MakerNote silverfish cannot decode is reported here,
+    /// and does not stop the rest of the file from being read or edited.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<String>,
 }
 
 impl Entry {

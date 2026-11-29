@@ -28,3 +28,10 @@ What changed in each release of silverfish. The format follows
   `--no-backup` for one run) turns this off.
 - `get FILE TAG` prints one value; `diff A B` shows how two files' metadata
   differ.
+- Canon MakerNotes are read: `show` lists a `Canon` section (image type,
+  firmware, owner, serial numbers, lens model) and `Canon camera settings`
+  (18 settings as Canon's codes), and `get Canon:LensModel` reads one. They
+  are read only. `strip serials` notes the serials a Canon MakerNote still
+  holds.
+- Text values end at their first NUL, as readers take them: makers' fixed
+  fields no longer show their padding.

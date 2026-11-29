@@ -97,6 +97,13 @@ impl TagRef {
             Some((section, name)) => (Some(section.trim()), name.trim()),
             None => (None, text.trim()),
         };
+        if let Some(s) =
+            section.filter(|s| matches!(s.to_ascii_lowercase().as_str(), "canon" | "makernote"))
+        {
+            return Err(bad(format!(
+                "{s} values are read from the MakerNote and are read only: silverfish keeps the MakerNote byte for byte"
+            )));
+        }
         let ifd = section
             .map(|s| {
                 section_ifd(s).ok_or_else(|| {
@@ -159,6 +166,8 @@ fn section_ifd(name: &str) -> Option<IfdKind> {
         "exif" => Some(IfdKind::Exif),
         "gps" => Some(IfdKind::Gps),
         "interop" | "interoperability" => Some(IfdKind::Interop),
+        // Maker sections are read, never written.
+        "canon" | "makernote" => None,
         _ => None,
     }
 }
@@ -171,6 +180,7 @@ pub fn section_label(ifd: IfdKind) -> &'static str {
         IfdKind::Exif => "Exif",
         IfdKind::Gps => "GPS",
         IfdKind::Interop => "Interop",
+        IfdKind::MakerNote => "MakerNote",
     }
 }
 

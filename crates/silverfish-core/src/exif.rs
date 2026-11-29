@@ -5,6 +5,7 @@
 use crate::container::ExifBlock;
 use crate::doc::{Entry, Section};
 use crate::format::Format;
+use crate::makernote;
 use crate::tags;
 use crate::tiff::{self, IfdKind};
 use crate::value::{type_name, Value};
@@ -17,13 +18,14 @@ pub(crate) fn sections(format: Format, block: &ExifBlock) -> (Vec<Section>, Vec<
         Ok(parsed) => parsed,
         Err(e) => return (Vec::new(), vec![format!("{}: {e}", block.source)]),
     };
-    let sections = parsed
+    let mut sections: Vec<Section> = parsed
         .ifds
         .iter()
         .map(|ifd| Section {
             name: section_name(format, ifd.kind).to_string(),
             ifd: ifd.kind,
             source: block.source.clone(),
+            problems: Vec::new(),
             entries: ifd
                 .entries
                 .iter()
@@ -44,12 +46,39 @@ pub(crate) fn sections(format: Format, block: &ExifBlock) -> (Vec<Section>, Vec<
                 .collect(),
         })
         .collect();
+    sections.extend(maker_sections(&sections, block, parsed.little));
     let problems = parsed
         .problems
         .into_iter()
         .map(|p| format!("{}: {p}", block.source))
         .collect();
     (sections, problems)
+}
+
+/// The sections a maker's reader finds in the MakerNote, when the file's
+/// `Make` names a maker silverfish reads.
+fn maker_sections(sections: &[Section], block: &ExifBlock, little: bool) -> Vec<Section> {
+    let find = |ifd: IfdKind, tag: u16| {
+        sections
+            .iter()
+            .filter(|s| s.ifd == ifd)
+            .flat_map(|s| &s.entries)
+            .find(|e| e.tag == tag)
+    };
+    let (Some(make), Some(note)) = (find(IfdKind::Ifd0, 0x010F), find(IfdKind::Exif, 0x927C))
+    else {
+        return Vec::new();
+    };
+    match makernote::for_make(&make.display) {
+        Some(maker) => maker.sections(
+            &block.bytes,
+            little,
+            note.offset,
+            note.raw.len() as u32,
+            &block.source,
+        ),
+        None => Vec::new(),
+    }
 }
 
 /// What a section is called. IFD1 is a thumbnail in an EXIF block, but the
@@ -62,5 +91,6 @@ fn section_name(format: Format, kind: IfdKind) -> &'static str {
         (IfdKind::Exif, _) => "Exif",
         (IfdKind::Gps, _) => "GPS",
         (IfdKind::Interop, _) => "Interoperability",
+        (IfdKind::MakerNote, _) => "MakerNote",
     }
 }
