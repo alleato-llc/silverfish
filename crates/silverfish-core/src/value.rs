@@ -137,6 +137,96 @@ impl Value {
         }
     }
 
+    /// The value's TIFF type code, item count and bytes in the block's byte
+    /// order: the inverse of [`Value::decode`]. ASCII gets its terminating
+    /// NUL here.
+    pub fn encode(&self, little: bool) -> (u16, u32, Vec<u8>) {
+        let u16b = |v: u16| {
+            if little {
+                v.to_le_bytes()
+            } else {
+                v.to_be_bytes()
+            }
+        };
+        let u32b = |v: u32| {
+            if little {
+                v.to_le_bytes()
+            } else {
+                v.to_be_bytes()
+            }
+        };
+        let u64b = |v: u64| {
+            if little {
+                v.to_le_bytes()
+            } else {
+                v.to_be_bytes()
+            }
+        };
+        let (code, count, bytes): (u16, usize, Vec<u8>) = match self {
+            Value::Byte(v) => (1, v.len(), v.clone()),
+            Value::Ascii(parts) => {
+                let mut b = parts.join("\0").into_bytes();
+                b.push(0);
+                (2, b.len(), b)
+            }
+            Value::Short(v) => (3, v.len(), v.iter().flat_map(|&x| u16b(x)).collect()),
+            Value::Long(v) => (4, v.len(), v.iter().flat_map(|&x| u32b(x)).collect()),
+            Value::Rational(v) => (
+                5,
+                v.len(),
+                v.iter()
+                    .flat_map(|&(n, d)| [u32b(n), u32b(d)].concat())
+                    .collect(),
+            ),
+            Value::SByte(v) => (6, v.len(), v.iter().map(|&x| x as u8).collect()),
+            Value::Undefined(v) => (7, v.len(), v.clone()),
+            Value::SShort(v) => (8, v.len(), v.iter().flat_map(|&x| u16b(x as u16)).collect()),
+            Value::SLong(v) => (9, v.len(), v.iter().flat_map(|&x| u32b(x as u32)).collect()),
+            Value::SRational(v) => (
+                10,
+                v.len(),
+                v.iter()
+                    .flat_map(|&(n, d)| [u32b(n as u32), u32b(d as u32)].concat())
+                    .collect(),
+            ),
+            Value::Float(v) => (
+                11,
+                v.len(),
+                v.iter().flat_map(|&x| u32b(x.to_bits())).collect(),
+            ),
+            Value::Double(v) => (
+                12,
+                v.len(),
+                v.iter().flat_map(|&x| u64b(x.to_bits())).collect(),
+            ),
+            Value::Unknown { code, field } => (*code, 1, field.clone()),
+        };
+        (code, count as u32, bytes)
+    }
+
+    /// How many items the value holds: strings count as one each.
+    pub fn len(&self) -> usize {
+        match self {
+            Value::Byte(v) | Value::Undefined(v) => v.len(),
+            Value::Ascii(v) => v.len(),
+            Value::Short(v) => v.len(),
+            Value::Long(v) => v.len(),
+            Value::Rational(v) => v.len(),
+            Value::SByte(v) => v.len(),
+            Value::SShort(v) => v.len(),
+            Value::SLong(v) => v.len(),
+            Value::SRational(v) => v.len(),
+            Value::Float(v) => v.len(),
+            Value::Double(v) => v.len(),
+            Value::Unknown { .. } => 1,
+        }
+    }
+
+    /// Whether the value holds no items.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// The first value as an unsigned integer, for tags that hold one
     /// (an IFD pointer, a count).
     pub fn first_u32(&self) -> Option<u32> {

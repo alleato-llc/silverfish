@@ -25,6 +25,61 @@ pub fn label(kind: IfdKind, tag: u16) -> String {
         .unwrap_or_else(|| format!("Tag 0x{tag:04X}"))
 }
 
+/// Every IFD and tag a name refers to, for finding a tag by name. Names are
+/// matched without regard to case.
+pub fn find(name: &str) -> Vec<(IfdKind, u16)> {
+    let mut found = Vec::new();
+    for (kind, table) in [
+        (IfdKind::Ifd0, TIFF),
+        (IfdKind::Exif, EXIF),
+        (IfdKind::Gps, GPS),
+        (IfdKind::Interop, INTEROP),
+    ] {
+        for (tag, n) in table {
+            if n.eq_ignore_ascii_case(name) {
+                found.push((kind, *tag));
+            }
+        }
+    }
+    found
+}
+
+/// The TIFF type a tag is written as when the file does not have it yet,
+/// for the tags silverfish can add. A tag the file already has keeps its
+/// stored type.
+pub fn default_type(kind: IfdKind, tag: u16) -> Option<u16> {
+    const ASCII: u16 = 2;
+    const SHORT: u16 = 3;
+    const RATIONAL: u16 = 5;
+    match (kind, tag) {
+        (
+            IfdKind::Ifd0 | IfdKind::Ifd1,
+            0x010D | 0x010E | 0x010F | 0x0110 | 0x0131 | 0x0132 | 0x013B | 0x013C | 0x8298,
+        ) => Some(ASCII),
+        (IfdKind::Ifd0 | IfdKind::Ifd1, 0x0112 | 0x0128) => Some(SHORT),
+        (IfdKind::Ifd0 | IfdKind::Ifd1, 0x011A | 0x011B) => Some(RATIONAL),
+        (
+            IfdKind::Exif,
+            0x9003 | 0x9004 | 0x9010 | 0x9011 | 0x9012 | 0x9290 | 0x9291 | 0x9292 | 0xA420 | 0xA430
+            | 0xA431 | 0xA433 | 0xA434 | 0xA435,
+        ) => Some(ASCII),
+        (IfdKind::Exif, 0x8827 | 0x8822 | 0x9207 | 0x9208 | 0x9209 | 0xA405) => Some(SHORT),
+        (IfdKind::Exif, 0x829A | 0x829D | 0x920A | 0x9202 | 0x9205) => Some(RATIONAL),
+        (IfdKind::Gps, 0x01 | 0x03 | 0x12 | 0x1D) => Some(ASCII),
+        (IfdKind::Gps, 0x02 | 0x04 | 0x06 | 0x07) => Some(RATIONAL),
+        (IfdKind::Gps, 0x05) => Some(1),
+        _ => None,
+    }
+}
+
+/// Whether a tag holds an EXIF date and time (`YYYY:MM:DD HH:MM:SS`).
+pub fn is_date_time(kind: IfdKind, tag: u16) -> bool {
+    matches!(
+        (kind, tag),
+        (IfdKind::Ifd0 | IfdKind::Ifd1, 0x0132) | (IfdKind::Exif, 0x9003 | 0x9004)
+    )
+}
+
 /// How the value of `tag` reads to a person. Most tags read as their value
 /// does; a few have a reading of their own.
 pub fn display(kind: IfdKind, tag: u16, value: &Value) -> String {

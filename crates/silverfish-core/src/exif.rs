@@ -33,6 +33,7 @@ pub(crate) fn sections(format: Format, block: &ExifBlock) -> (Vec<Section>, Vec<
                         tag: raw.tag,
                         name: tags::label(ifd.kind, raw.tag),
                         type_name: type_name(raw.type_code),
+                        type_code: raw.type_code,
                         count: raw.count,
                         display: tags::display(ifd.kind, raw.tag, &value),
                         value,

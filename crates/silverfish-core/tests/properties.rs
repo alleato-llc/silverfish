@@ -5,7 +5,8 @@
 //! Each parser added to the engine gets a property here.
 
 use proptest::prelude::*;
-use silverfish_core::{read, tiff, write_unchanged};
+use silverfish_core::edit::parse_assignment;
+use silverfish_core::{edit, read, tiff, write_unchanged, Op, Preset, TagRef};
 use silverfish_fixtures::{exif, with_exif, Kind, Order};
 
 fn bytes(max: usize) -> impl Strategy<Value = Vec<u8>> {
@@ -145,6 +146,86 @@ proptest! {
             if !doc.problems.iter().any(|p| p.contains("outside every segment")) {
                 prop_assert!(write_unchanged(&data).is_ok(), "{:?}", doc.problems);
             }
+        }
+    }
+}
+
+/// One random edit, as text where it sets a tag.
+#[derive(Clone, Debug)]
+enum Step {
+    Set(&'static str, String),
+    Delete(&'static str),
+    Strip(Preset),
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    let text = "[ -~]{1,120}";
+    prop_oneof![
+        text.prop_map(|t| Step::Set("Artist", t)),
+        text.prop_map(|t| Step::Set("TIFF:Model", t)),
+        text.prop_map(|t| Step::Set("Exif:LensModel", t)),
+        (
+            1990u32..2030,
+            1u32..13,
+            1u32..29,
+            0u32..24,
+            0u32..60,
+            0u32..60
+        )
+            .prop_map(|(y, mo, d, h, mi, s)| Step::Set(
+                "Exif:DateTimeDigitized",
+                format!("{y:04}:{mo:02}:{d:02} {h:02}:{mi:02}:{s:02}")
+            )),
+        (1u32..64, 1u32..10).prop_map(|(n, d)| Step::Set("Exif:FNumber", format!("{n}/{d}"))),
+        prop::sample::select(vec![
+            "TIFF:Make",
+            "Exif:FNumber",
+            "Exif:ExifVersion",
+            "Artist",
+            "Exif:LensModel"
+        ])
+        .prop_map(Step::Delete),
+        prop::sample::select(vec![Preset::Gps, Preset::Serials]).prop_map(Step::Strip),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(96))]
+
+    /// Edits in any order and number, each on the last one's output: every
+    /// result reads cleanly, writes back unchanged, and holds what was set.
+    #[test]
+    fn any_chain_of_edits_stays_readable_and_exact(
+        order in prop::sample::select(Order::ALL.to_vec()),
+        steps in prop::collection::vec(step(), 1..12),
+    ) {
+        let mut bytes = with_exif(Kind::Jpeg, order);
+        for step in steps {
+            let doc = read(&bytes).unwrap();
+            let op = match &step {
+                Step::Set(tag, value) => parse_assignment(&doc, &format!("{tag}={value}")).unwrap(),
+                Step::Delete(tag) => {
+                    let r = TagRef::parse(tag).unwrap();
+                    let present = doc.sections.iter().any(|s| s.ifd == r.ifd && s.entries.iter().any(|e| e.tag == r.tag));
+                    if !present {
+                        continue;
+                    }
+                    Op::Delete { ifd: r.ifd, tag: r.tag }
+                }
+                Step::Strip(p) => Op::Strip(*p),
+            };
+            let out = edit(&bytes, &[op]).map_err(|e| TestCaseError::fail(format!("{step:?}: {e}")))?;
+            let after = read(&out.bytes).unwrap();
+            prop_assert!(after.problems.is_empty(), "{:?}", after.problems);
+            prop_assert_eq!(write_unchanged(&out.bytes).unwrap(), out.bytes.clone());
+            if let Step::Set(tag, value) = &step {
+                let r = TagRef::parse(tag).unwrap();
+                let entry = after.sections.iter().filter(|s| s.ifd == r.ifd).flat_map(|s| &s.entries).find(|e| e.tag == r.tag).unwrap();
+                if r.tag != 0x829D {
+                    prop_assert_eq!(&entry.display, value);
+                }
+            }
+            bytes = out.bytes;
         }
     }
 }

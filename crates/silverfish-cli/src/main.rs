@@ -17,6 +17,13 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Command::Show(args) => commands::show::run(args),
+        Command::Get(args) => commands::get::run(args),
+        Command::Set(args) => commands::edit::set(args),
+        Command::Rm(args) => commands::edit::rm(args),
+        Command::Strip(args) => commands::edit::strip(args),
+        Command::Diff(args) => commands::diff::run(args),
+        Command::Restore(args) => commands::edit::restore(args),
+        Command::Config(args) => commands::config::run(args),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

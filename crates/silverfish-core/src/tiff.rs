@@ -15,7 +15,7 @@ use crate::error::{Error, Result};
 use crate::value::unit_size;
 
 /// Which IFD this is, which decides how its tags are named.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub enum IfdKind {
     /// The first IFD: the primary image's TIFF tags.
     Ifd0,

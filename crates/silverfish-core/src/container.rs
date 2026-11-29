@@ -126,6 +126,92 @@ pub(crate) fn parse(format: Format, bytes: &[u8]) -> Result<Parsed> {
     }
 }
 
+/// What to do with a JPEG's Exif APP1.
+pub(crate) enum ExifChange {
+    /// Leave it as it is.
+    Keep,
+    /// Put this TIFF block in it, adding the segment if there is none.
+    Replace(Vec<u8>),
+    /// Remove it.
+    Remove,
+}
+
+/// The most a JPEG segment can hold: its length field is 16 bits and counts
+/// itself.
+const MAX_SEGMENT: usize = 65533;
+
+/// Whether `strip all` keeps a JPEG segment: everything but the metadata.
+/// JFIF (APP0), ICC and multi-picture data (APP2) and Adobe's colour
+/// transform (APP14) stay, since decoders need them; every other APPn and
+/// COM goes.
+pub(crate) fn kept_by_strip_all(marker: u8) -> bool {
+    !matches!(marker, 0xE1 | 0xE3..=0xED | 0xEF | 0xFE)
+}
+
+/// `bytes`, a JPEG, with its Exif APP1 changed as `change` says and, with
+/// `strip_all`, every metadata segment removed. Every other segment is
+/// carried over as it was.
+pub(crate) fn jpeg_rebuilt(bytes: &[u8], change: ExifChange, strip_all: bool) -> Result<Vec<u8>> {
+    let mut jpeg = Jpeg::from_bytes(Bytes::copy_from_slice(bytes))
+        .map_err(|e| Error::Malformed(format!("JPEG: {e}")))?;
+    let segments = jpeg.segments_mut();
+    let is_exif = |s: &img_parts::jpeg::JpegSegment| {
+        s.marker() == 0xE1 && s.contents().starts_with(EXIF_HEADER)
+    };
+    let at = segments.iter().position(is_exif);
+    match change {
+        ExifChange::Keep => {}
+        ExifChange::Remove => {
+            if let Some(at) = at {
+                segments.remove(at);
+            }
+        }
+        ExifChange::Replace(block) => {
+            let mut contents = EXIF_HEADER.to_vec();
+            contents.extend(block);
+            if contents.len() > MAX_SEGMENT {
+                return Err(Error::InvalidEdit(format!(
+                    "the EXIF would grow to {} bytes, more than one JPEG segment holds ({MAX_SEGMENT})",
+                    contents.len()
+                )));
+            }
+            let segment =
+                img_parts::jpeg::JpegSegment::new_with_contents(0xE1, Bytes::from(contents));
+            match at {
+                Some(at) => segments[at] = segment,
+                // After JFIF's APP0 when there is one, else first: where
+                // cameras and readers expect it.
+                None => {
+                    let at = segments.iter().take_while(|s| s.marker() == 0xE0).count();
+                    segments.insert(at, segment);
+                }
+            }
+        }
+    }
+    if strip_all {
+        let keep_exif = segments.iter().position(is_exif);
+        let mut i = 0;
+        segments.retain(|s| {
+            let keep = kept_by_strip_all(s.marker()) || Some(i) == keep_exif;
+            i += 1;
+            keep
+        });
+    }
+    Ok(jpeg.encoder().bytes().to_vec())
+}
+
+/// Every JPEG segment of `bytes` as written in the file, SOS with its
+/// scan; for checking that an edit left the others alone.
+pub(crate) fn jpeg_segments(bytes: &[u8]) -> Result<Vec<(u8, Vec<u8>)>> {
+    let jpeg = Jpeg::from_bytes(Bytes::copy_from_slice(bytes))
+        .map_err(|e| Error::Malformed(format!("JPEG: {e}")))?;
+    Ok(jpeg
+        .segments()
+        .iter()
+        .map(|s| (s.marker(), s.clone().encoder().bytes().to_vec()))
+        .collect())
+}
+
 /// Bytes of a `len`-byte file of `format` that no listed item accounts
 /// for. Zero for a file the container parser walked completely; more where
 /// it skipped bytes it could not place.

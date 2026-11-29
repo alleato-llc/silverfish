@@ -9,7 +9,10 @@
 
 use std::path::Path;
 
-use crate::doc::MetadataDoc;
+use crate::compare::Change;
+use crate::doc::{Entry, MetadataDoc};
+use crate::edit::TagRef;
+use crate::files::{Backup, EditReport, Saved};
 
 /// The longest value `show` prints on one line; the rest is elided. JSON
 /// carries values whole.
@@ -89,6 +92,88 @@ pub fn show_lines(doc: &MetadataDoc, path: &Path) -> Vec<String> {
         }
     }
     lines
+}
+
+/// One change as a line: `+` added, `-` removed, `~` changed.
+pub fn change_line(change: &Change) -> String {
+    let what = format!("{}:{}", change.section, change.name);
+    let show = |v: &str| elide(&printable(v));
+    match (&change.before, &change.after) {
+        (None, Some(after)) => format!("+ {what} = {}", show(after)),
+        (Some(before), None) => format!("- {what} (was {})", show(before)),
+        (Some(before), Some(after)) => format!("~ {what}: {} -> {}", show(before), show(after)),
+        (None, None) => format!("~ {what}"),
+    }
+}
+
+/// The lines an edit of `path` prints: each change, any notes, then where
+/// the result went.
+pub fn edit_lines(report: &EditReport, path: &Path) -> Vec<String> {
+    let file = printable(&path.display().to_string());
+    if report.changes.is_empty() {
+        return vec![format!("Nothing to change in {file}; it was not written.")];
+    }
+    let mut lines: Vec<String> = report.changes.iter().map(change_line).collect();
+    lines.extend(report.notes.iter().map(|n| format!("Note: {n}")));
+    let n = report.changes.len();
+    let changes = format!("{n} {}", if n == 1 { "change" } else { "changes" });
+    lines.push(match &report.saved {
+        Saved::DryRun => format!("Dry run: {changes} to {file}; nothing was written."),
+        Saved::Unchanged => format!("Nothing to change in {file}; it was not written."),
+        Saved::Copy(out) => format!(
+            "Saved {changes} to {}; {file} is unchanged.",
+            printable(&out.display().to_string())
+        ),
+        Saved::InPlace(Backup::Made(bak)) => format!(
+            "Saved {changes} to {file}; the original is kept as {}. `silverfish restore` puts it back.",
+            printable(&bak.display().to_string())
+        ),
+        Saved::InPlace(Backup::Kept(bak)) => format!(
+            "Saved {changes} to {file}; {} still holds the original from before the first save.",
+            printable(&bak.display().to_string())
+        ),
+        Saved::InPlace(Backup::Off) => {
+            format!("Saved {changes} to {file}; backups are off, so no copy of the original was kept.")
+        }
+    });
+    lines
+}
+
+/// The line `restore` prints.
+pub fn restore_line(path: &Path, backup: &Path) -> String {
+    format!(
+        "Restored {} from {}; every change since the first save is undone.",
+        printable(&path.display().to_string()),
+        printable(&backup.display().to_string())
+    )
+}
+
+/// The line `get` prints: the value as it reads.
+pub fn get_line(entry: &Entry) -> String {
+    printable(&entry.display)
+}
+
+/// The lines `diff` prints for `a` against `b`.
+pub fn diff_lines(a: &Path, b: &Path, changes: &[Change]) -> Vec<String> {
+    let (a, b) = (
+        printable(&a.display().to_string()),
+        printable(&b.display().to_string()),
+    );
+    if changes.is_empty() {
+        return vec![format!("{a} and {b} carry the same metadata.")];
+    }
+    let n = changes.len();
+    let mut lines = vec![format!(
+        "{n} {} from {a} to {b}:",
+        if n == 1 { "difference" } else { "differences" }
+    )];
+    lines.extend(changes.iter().map(change_line));
+    lines
+}
+
+/// The line naming a tag for a person: `Exif:DateTimeOriginal`.
+pub fn tag_label(tag: TagRef) -> String {
+    tag.label()
 }
 
 /// Text from a file made safe to show: control characters, and the
