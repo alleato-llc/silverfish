@@ -21,7 +21,7 @@ at `ce6ea09` and rime at `b50b05b`, both read locally.
 | Formats in v1 | JPEG, PNG, WebP and TIFF, all editable. HEIC, AVIF and JPEG XL later. | The first release covers the formats people edit most. |
 | Metadata layers | We own TIFF/IFD (EXIF, GPS), IPTC-IIM and XMP (on quick-xml). ICC is read only. | Anything written back has to be ours; see Library vs build. |
 | Fixtures | Generated fixtures in `silverfish-fixtures`, committed as code. Real camera and phone files in `../silverfish-corpus`, a sibling git repo with no remote. | katydid commits no images, but MakerNotes and real-world quirks cannot be generated. |
-| MakerNotes | Canon in v1, behind a per-maker `MakerNote` trait and registry. Other makers' notes stay opaque and are only edited in place. | Adding a maker is one new implementation, with no change to the writer. |
+| MakerNotes | Read, never rewritten. Canon's values are decoded in v1, behind a per-maker `MakerNote` trait and registry; other makers' notes are shown as opaque bytes. Every MakerNote is kept byte for byte where it is. | The writer never moves existing data (step 3), so no MakerNote needs its offsets fixed up in v1. What a maker implementation adds is reading: adding a maker is one implementation, with no change to the writer. |
 | Saving | The first save keeps the original as `<name>.bak`; later saves edit the file in place and leave that `.bak` alone. `restore` puts the `.bak` back over the edited file. A `backup` setting (on by default) turns backups off for users who opt in. | Every edit can be undone back to the original until the user chooses otherwise. |
 | License | MIT, like katydid and rime. | Decided. |
 
@@ -204,10 +204,11 @@ Invariants:
 - With no ops, parse then write gives a byte-identical file.
 - Unknown tags, MakerNotes, unknown chunks (katydid's among them) and
   unrecognized XMP survive every edit.
-- MakerNotes often hold offsets: keep the block where it is when the EXIF
-  block can be edited in place. When it must move, only a maker with a
-  `MakerNote` implementation (Canon in v1) may move it, fixing its offsets;
-  for every other maker the edit is refused with the reason.
+- MakerNotes often hold offsets, so a MakerNote is never moved or
+  rewritten: the writer leaves every existing byte of the EXIF block where
+  it is (step 3). If a later change ever has to move one (laying a block
+  out again, say), it must be refused for any maker silverfish cannot fix
+  the offsets of; that is a decision to make then, with its own step.
 - In a TIFF file, image data never moves: a grown IFD is appended at the end
   and the pointer to it updated, so strip and tile offsets stay valid.
 - EXIF, IPTC and XMP stay in sync by policy: editing a title, date or keyword
@@ -268,12 +269,19 @@ Each step has an exit criterion; the next starts only when it holds.
    with no new warnings and every MakerNote value unchanged. Found on the
    way: tools decode a MakerNote by Make and Model, so editing those is
    allowed but reported.
-4. **Canon MakerNotes** behind the `MakerNote` trait. Exit: an edit that
-   moves the EXIF block keeps every Canon MakerNote value readable by
-   ExifTool, on the corpus's Canon files. The corpus has one Canon
-   MakerNote (EOS 7D Mark II; Commons uploads usually pass through software
-   that drops them), and step 4 works from it: more Canon bodies were
-   considered and set aside.
+4. **Reading Canon MakerNotes** behind a per-maker `MakerNote` trait and
+   registry (chosen by `Make`). `show`, `get` and the JSON gain a `Canon`
+   section with the values a person looks for: lens model, body serial
+   number, firmware version, owner name, and the camera settings Canon
+   keeps there. Read only: Canon values are not editable, and the MakerNote
+   stays byte for byte as it is. Other makers' notes stay one opaque entry.
+   `strip serials` says when the Canon MakerNote holds a serial it cannot
+   remove (`strip all` can). Rescoped from moving MakerNotes, which the
+   step 3 writer made unnecessary. Exit: every value in silverfish's Canon
+   table matches ExifTool's `Canon` group on the corpus's Canon MakerNote
+   (EOS 7D Mark II; more Canon bodies were considered and set aside), the
+   Canon parser has a property test, and a fixture builds a Canon-style
+   MakerNote so the tests do not rest on one corpus file.
 5. **PNG and WebP** through img-parts (eXIf, iTXt XMP; WebP `EXIF` and
    `XMP ` chunks, VP8X flags). Exit: the round-trip and verify tests pass for
    both.
