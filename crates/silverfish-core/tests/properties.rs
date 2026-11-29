@@ -6,7 +6,7 @@
 
 use proptest::prelude::*;
 use silverfish_core::edit::parse_assignment;
-use silverfish_core::{edit, read, tiff, write_unchanged, Op, Preset, TagRef};
+use silverfish_core::{edit, read, tiff, write_unchanged, IfdKind, Op, Preset, TagRef, Value};
 use silverfish_fixtures::{exif, with_exif, Kind, Order};
 
 fn bytes(max: usize) -> impl Strategy<Value = Vec<u8>> {
@@ -129,6 +129,25 @@ proptest! {
         }
     }
 
+    /// An edit of a damaged file never panics; what it returns reads
+    /// cleanly and, for a TIFF, keeps its image data where it was.
+    #[test]
+    fn an_edit_of_a_damaged_file_never_panics_or_moves_its_image(data in damaged()) {
+        let ops = [
+            Op::Set { ifd: IfdKind::Ifd0, tag: 0x013B, value: Value::Ascii(vec!["Ana Ruiz, long enough to be appended".into()]) },
+            Op::Strip(Preset::Gps),
+        ];
+        for op in &ops {
+            if let Ok(out) = edit(&data, std::slice::from_ref(op)) {
+                prop_assert!(read(&out.bytes).unwrap().problems.is_empty());
+                if data.starts_with(b"II") || data.starts_with(b"MM") {
+                    prop_assert!(image_data(&out.bytes) == image_data(&data));
+                }
+            }
+        }
+        let _ = edit(&data, &[Op::Strip(Preset::All)]);
+    }
+
     /// A no-op write never panics, and anything it returns is the input,
     /// byte for byte: a damaged file is refused, never quietly shortened.
     #[test]
@@ -185,8 +204,18 @@ fn step() -> impl Strategy<Value = Step> {
             "Exif:LensModel"
         ])
         .prop_map(Step::Delete),
-        prop::sample::select(vec![Preset::Gps, Preset::Serials]).prop_map(Step::Strip),
+        prop::sample::select(vec![Preset::Gps, Preset::Serials, Preset::All]).prop_map(Step::Strip),
     ]
+}
+
+/// Every (offset, bytes) of a file's image data, as its IFDs place it.
+fn image_data(bytes: &[u8]) -> Vec<(u64, Vec<u8>)> {
+    tiff::parse(bytes)
+        .unwrap()
+        .data_ranges(bytes.len() as u64)
+        .into_iter()
+        .map(|(at, n)| (at, bytes[at as usize..(at + n) as usize].to_vec()))
+        .collect()
 }
 
 proptest! {
@@ -197,9 +226,16 @@ proptest! {
     #[test]
     fn any_chain_of_edits_stays_readable_and_exact(
         order in prop::sample::select(Order::ALL.to_vec()),
+        start in prop::sample::select(vec!["jpeg", "tiff", "tiled tiff"]),
         steps in prop::collection::vec(step(), 1..12),
     ) {
-        let mut bytes = with_exif(Kind::Jpeg, order);
+        let mut bytes = match start {
+            "jpeg" => with_exif(Kind::Jpeg, order),
+            "tiff" => with_exif(Kind::Tiff, order),
+            _ => silverfish_fixtures::tiled_tiff(order),
+        };
+        let tiff = start != "jpeg";
+        let data = if tiff { image_data(&bytes) } else { Vec::new() };
         for step in steps {
             let doc = read(&bytes).unwrap();
             let op = match &step {
@@ -218,6 +254,9 @@ proptest! {
             let after = read(&out.bytes).unwrap();
             prop_assert!(after.problems.is_empty(), "{:?}", after.problems);
             prop_assert_eq!(write_unchanged(&out.bytes).unwrap(), out.bytes.clone());
+            if tiff {
+                prop_assert!(image_data(&out.bytes) == data, "{:?}: the image data moved", step);
+            }
             if let Step::Set(tag, value) = &step {
                 let r = TagRef::parse(tag).unwrap();
                 let entry = after.sections.iter().filter(|s| s.ifd == r.ifd).flat_map(|s| &s.entries).find(|e| e.tag == r.tag).unwrap();

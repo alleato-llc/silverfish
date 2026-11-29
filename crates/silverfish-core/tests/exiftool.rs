@@ -421,11 +421,7 @@ fn exiftool_reads_every_edit_without_new_warnings_or_a_changed_makernote() {
     let dir = tempfile::tempdir().unwrap();
     let mut found = Vec::new();
     let mut edited = 0;
-    for entry in corpus
-        .entries()
-        .iter()
-        .filter(|e| e.group != "broken" && !e.key.ends_with(".tiff"))
-    {
+    for entry in corpus.entries().iter().filter(|e| e.group != "broken") {
         let bytes = corpus.load(entry).unwrap();
         let doc = read(&bytes).unwrap();
         // Make and Model are left alone: tools decode a MakerNote by them.
@@ -589,4 +585,115 @@ fn exiftool_accepts_exif_added_to_a_file_that_had_none() {
             "{name}"
         );
     }
+}
+
+/// ExifTool's validation warnings for a file, as text.
+fn exiftool_validation(path: &Path) -> Vec<String> {
+    let out = Command::new("exiftool")
+        .args(["-validate", "-warning", "-a", "-s"])
+        .arg(path)
+        .output()
+        .unwrap();
+    // The warnings themselves, not the `Validate` line that counts them.
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| l.starts_with("Warning"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Where ExifTool says the image data is: every IFD's strip and tile
+/// offsets and byte counts.
+fn exiftool_data_layout(path: &Path) -> Json {
+    let out = Command::new("exiftool")
+        .args(["-j", "-n", "-b", "-a", "-G1"])
+        .args([
+            "-StripOffsets",
+            "-StripByteCounts",
+            "-TileOffsets",
+            "-TileByteCounts",
+        ])
+        .arg(path)
+        .output()
+        .unwrap();
+    let mut json: Json = serde_json::from_slice(&out.stdout).unwrap();
+    json[0].as_object_mut().unwrap().remove("SourceFile");
+    json[0].take()
+}
+
+#[test]
+fn exiftool_validates_every_tiff_edit_and_finds_the_image_where_it_was() {
+    use silverfish_core::edit::parse_assignment;
+    use silverfish_core::{edit, Op, Preset};
+    if !exiftool_available() {
+        eprintln!("ExifTool is not installed; skipping");
+        return;
+    }
+    let mut files: Vec<(String, Vec<u8>)> = Order::ALL
+        .iter()
+        .flat_map(|&order| {
+            [
+                (format!("strips-{order:?}"), with_exif(Kind::Tiff, order)),
+                (
+                    format!("tiles-{order:?}"),
+                    silverfish_fixtures::tiled_tiff(order),
+                ),
+            ]
+        })
+        .collect();
+    if let Some(corpus) = CorpusLoader::from_env() {
+        let corpus = corpus.unwrap_or_else(|e| panic!("the corpus: {e}"));
+        for entry in corpus.entries().iter().filter(|e| e.key.ends_with(".tiff")) {
+            files.push((entry.key.replace('/', "-"), corpus.load(entry).unwrap()));
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut found = Vec::new();
+    let mut edits = 0;
+    for (name, bytes) in &files {
+        let doc = read(bytes).unwrap();
+        let artist = || {
+            parse_assignment(
+                &doc,
+                "Artist=Ana Ruiz, with a name long enough to be appended",
+            )
+            .unwrap()
+        };
+        let before = dir.path().join(format!("{name}.tiff"));
+        std::fs::write(&before, bytes).unwrap();
+        let (warnings, layout) = (exiftool_validation(&before), exiftool_data_layout(&before));
+        let pixels = image::load_from_memory(bytes).unwrap().to_rgb8();
+        for (i, ops) in [
+            vec![artist(), Op::Strip(Preset::Gps), Op::Strip(Preset::Serials)],
+            vec![parse_assignment(&doc, "TIFF:Model=X").unwrap()],
+            vec![Op::Strip(Preset::All)],
+            vec![Op::Strip(Preset::All), artist()],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let out = edit(bytes, &ops).unwrap_or_else(|e| panic!("{name} {ops:?}: {e}"));
+            let after = dir.path().join(format!("{name}-{i}.tiff"));
+            std::fs::write(&after, &out.bytes).unwrap();
+            for w in exiftool_validation(&after) {
+                if !warnings.contains(&w) {
+                    found.push(format!("{name} {ops:?}: a new warning: {w}"));
+                }
+            }
+            if exiftool_data_layout(&after) != layout {
+                found.push(format!(
+                    "{name} {ops:?}: ExifTool finds the image data elsewhere"
+                ));
+            }
+            if image::load_from_memory(&out.bytes).unwrap().to_rgb8() != pixels {
+                found.push(format!("{name} {ops:?}: the image decodes differently"));
+            }
+            edits += 1;
+        }
+    }
+    eprintln!(
+        "{edits} edits of {} TIFF files validated by ExifTool",
+        files.len()
+    );
+    assert!(found.is_empty(), "{}", found.join("\n"));
 }

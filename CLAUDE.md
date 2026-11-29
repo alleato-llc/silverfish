@@ -78,9 +78,20 @@ pinned like katydid's; bump it on purpose.
 - **Nothing is written that was not verified.** `edit` re-reads its output
   and returns it only if every untouched entry is byte-identical (a
   MakerNote at the same offset), every other segment is byte-identical, the
-  thumbnail is unchanged, and the named entries hold what was asked. A
-  failure is `Error::Verification`, a silverfish bug.
-- **Removed data is zeroed**, where nothing else in the block points at it.
+  thumbnail is unchanged, and the named entries hold what was asked. In a
+  TIFF file, which is its own EXIF block, the image data must also be at
+  the same offsets byte for byte, and no byte outside the IFD tables and
+  values silverfish parsed may change (`tiff::known_ranges`): SubIFDs and
+  pages past the second are not followed, so they are kept by this rule,
+  not by understanding them. A failure is `Error::Verification`, a
+  silverfish bug.
+- **Where image data is, is not editable** (`tiff::DATA_TAGS`, in any
+  format), and in a TIFF file neither is how it is decoded
+  (`tiff::IMAGE_TAGS`, resolution aside). `strip all` on a TIFF keeps
+  `IMAGE_TAGS`. Image data that runs past the end of its block is a
+  problem, so such a file is not edited: anything appended would land in it.
+- **Removed data is zeroed**, where nothing else in the block points at it
+  and never inside image data.
 - **MakerNotes are read, never written.** A maker's reader (`makernote.rs`)
   only turns bytes into sections; maker values cannot be set, and diff and
   verify leave maker sections out, since the MakerNote's raw bytes are

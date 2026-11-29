@@ -10,11 +10,12 @@
 //!
 //! What an edit removes is zeroed, not just unlinked: a stripped location
 //! must not stay in the file for anyone who looks past the IFDs. Bytes are
-//! zeroed only where nothing in the edited block still points at them.
+//! zeroed only where nothing in the edited block still points at them, and
+//! never inside image data (a TIFF's strips and tiles, EXIF's thumbnail).
 
 use crate::edit::{Op, Preset};
 use crate::error::{Error, Result};
-use crate::tiff::{self, IfdKind, POINTERS};
+use crate::tiff::{self, IfdKind, IMAGE_TAGS, POINTERS};
 
 /// An empty TIFF block (`II`, one IFD0 with no entries) to edit when a file
 /// has no EXIF yet.
@@ -62,9 +63,11 @@ struct Work {
     removed: bool,
 }
 
-/// `block` with `ops` applied. `ops` are the EXIF ops: `Set`, `Delete`,
-/// and `Strip` of GPS or serials (stripping everything happens at the
-/// container).
+/// `block` with `ops` applied, in order. `ops` are the EXIF ops: `Set`,
+/// `Delete`, and `Strip` of GPS or serials. `Strip` of everything is for a
+/// TIFF file, whose block is the file: it removes the Exif, GPS and Interop
+/// IFDs and every tag the image is not decoded by (in JPEG, PNG and WebP it
+/// happens at the container, which drops the whole block).
 pub(crate) fn apply(block: &[u8], ops: &[Op]) -> Result<Vec<u8>> {
     let parsed = tiff::parse(block)?;
     if let Some(problem) = parsed.problems.first() {
@@ -200,9 +203,23 @@ pub(crate) fn apply(block: &[u8], ops: &[Op]) -> Result<Vec<u8>> {
                 }
             }
             Op::Strip(Preset::All) => {
-                return Err(Error::InvalidEdit(
-                    "stripping everything is done at the container".into(),
-                ))
+                for kind in [IfdKind::Interop, IfdKind::Exif, IfdKind::Gps] {
+                    if let Some(i) = works.iter().position(|w| w.kind == kind && !w.removed) {
+                        remove_ifd(&mut works, i, &mut freed);
+                    }
+                }
+                for work in works
+                    .iter_mut()
+                    .filter(|w| matches!(w.kind, IfdKind::Ifd0 | IfdKind::Ifd1))
+                {
+                    work.slots.retain(|s| {
+                        let kept = IMAGE_TAGS.contains(&s.tag);
+                        if !kept {
+                            free_value(s, &mut freed);
+                        }
+                        kept
+                    });
+                }
             }
         }
     }
@@ -396,7 +413,7 @@ fn append(out: &mut Vec<u8>, bytes: &[u8]) -> u32 {
 }
 
 /// Zero every freed byte that nothing in the edited block points at: no
-/// IFD table, no value, not the header, not the thumbnail.
+/// IFD table, no value, not the header, no image data.
 fn zero_unreferenced(out: &mut [u8], freed: &[(u32, u32)]) -> Result<()> {
     let parsed = tiff::parse(out)?;
     let mut live = vec![false; out.len()];
@@ -406,30 +423,13 @@ fn zero_unreferenced(out: &mut [u8], freed: &[(u32, u32)]) -> Result<()> {
             *b = true;
         }
     };
-    mark(0, 8);
-    for ifd in &parsed.ifds {
-        mark(u64::from(ifd.offset), 2 + 12 * ifd.entries.len() as u64 + 4);
-        for e in &ifd.entries {
-            if !e.inline {
-                mark(u64::from(e.value_offset), e.bytes.len() as u64);
-            }
-        }
-        // The thumbnail: an offset and a length, not a value.
-        if ifd.kind == IfdKind::Ifd1 {
-            let get = |tag: u16| {
-                ifd.entries.iter().find(|e| e.tag == tag).and_then(|e| {
-                    let b: [u8; 4] = e.bytes.as_slice().try_into().ok()?;
-                    Some(u64::from(if parsed.little {
-                        u32::from_le_bytes(b)
-                    } else {
-                        u32::from_be_bytes(b)
-                    }))
-                })
-            };
-            if let (Some(at), Some(len)) = (get(0x0201), get(0x0202)) {
-                mark(at, len);
-            }
-        }
+    // Image data is an offset and a length, not a value: marked too.
+    for (at, len) in parsed
+        .known_ranges()
+        .into_iter()
+        .chain(parsed.data_ranges(out.len() as u64))
+    {
+        mark(at, len);
     }
     for &(at, len) in freed {
         let end = (u64::from(at) + u64::from(len)).min(out.len() as u64) as usize;

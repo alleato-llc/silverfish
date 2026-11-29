@@ -37,5 +37,11 @@ What changed in each release of silverfish. The format follows
   (18 settings as Canon's codes), and `get Canon:LensModel` reads one. They
   are read only. `strip serials` notes the serials a Canon MakerNote still
   holds.
+- TIFF files are edited like the others, in place: their strips and tiles
+  never move, grown metadata is appended at the end of the file, and every
+  save checks that the image data is where it was, byte for byte. The tags
+  the image is decoded by are refused (resolution aside), and `strip all`
+  keeps them with the colour profile. Image data that runs past the end of
+  a file is reported as a problem, and such a file is not edited.
 - Text values end at their first NUL, as readers take them: makers' fixed
   fields no longer show their padding.

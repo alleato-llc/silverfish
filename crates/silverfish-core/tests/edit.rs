@@ -260,11 +260,6 @@ fn what_cannot_be_done_is_refused_in_words() {
         edit(&jpeg(), &[Op::Delete { ifd: gone.ifd, tag: gone.tag }]),
         Err(Error::InvalidEdit(why)) if why.contains("does not have it")
     ));
-    // TIFF files are not written yet.
-    assert!(matches!(
-        edit(&with_exif(Kind::Tiff, Order::Little), &[Op::Strip(Preset::Gps)]),
-        Err(Error::InvalidEdit(why)) if why.contains("cannot edit TIFF")
-    ));
     // A damaged block is not edited.
     let mut looping = known_ifds();
     looping[0].iter_mut().find(|(t, _)| *t == 0x8769).unwrap().1 = Field::Ifd(0);

@@ -102,24 +102,21 @@ pub struct Edited {
 
 /// Apply `ops` to a file's bytes and return the edited file, verified.
 ///
-/// So far only JPEG files are edited (PNG, WebP and TIFF follow, see
-/// `PLAN.md`). The file must read without problems and rebuild byte for byte
-/// first. The edit never moves data already in the EXIF block (see the
+/// The file must read without problems and rebuild byte for byte first.
+/// In a TIFF file, whose EXIF block is the file, the tags its image is
+/// decoded by are not edited, and `strip all` keeps them. The edit never moves data already in the EXIF block (see the
 /// writer), and the result is checked before it is returned: it reads
 /// without problems, every other segment is byte-identical, every entry the
 /// ops do not name is byte-identical (a MakerNote at the same offset), the
 /// thumbnail is unchanged, and every entry they name holds what was asked.
-/// A result that fails is never returned.
+/// A TIFF's image data must be where it was, byte for byte, and no byte the
+/// IFDs do not account for may change. A result that fails is never
+/// returned.
 pub fn edit(bytes: &[u8], ops: &[Op]) -> Result<Edited> {
     if ops.is_empty() {
         return Err(Error::InvalidEdit("nothing to change".into()));
     }
     let before = read(bytes)?;
-    if before.format == Format::Tiff {
-        return Err(Error::InvalidEdit(
-            "silverfish cannot edit TIFF files yet, only JPEG, PNG and WebP; it reads them".into(),
-        ));
-    }
     if let Some(problem) = before.problems.first() {
         return Err(Error::InvalidEdit(format!(
             "this file has problems, so silverfish will not edit it: {problem}"
@@ -137,14 +134,25 @@ pub fn edit(bytes: &[u8], ops: &[Op]) -> Result<Edited> {
     let existing = container::parse(before.format, bytes)?
         .exif
         .map(|b| b.bytes.to_vec());
-    let change = match (exif_ops.is_empty(), strip_all, existing) {
-        (true, false, _) => container::ExifChange::Keep,
-        (true, true, _) => container::ExifChange::Remove,
-        (false, true, _) | (false, false, None) => {
-            container::ExifChange::Replace(writer::apply(&writer::empty_block(), &exif_ops)?)
-        }
-        (false, false, Some(block)) => {
-            container::ExifChange::Replace(writer::apply(&block, &exif_ops)?)
+    let change = if before.format == Format::Tiff {
+        // Everything happens in the block, strip all first, as it comes
+        // first in the other formats (their sets go into a new block).
+        let mut ordered: Vec<Op> = strip_all
+            .then_some(Op::Strip(Preset::All))
+            .into_iter()
+            .collect();
+        ordered.extend(exif_ops);
+        container::ExifChange::Replace(writer::apply(bytes, &ordered)?)
+    } else {
+        match (exif_ops.is_empty(), strip_all, existing) {
+            (true, false, _) => container::ExifChange::Keep,
+            (true, true, _) => container::ExifChange::Remove,
+            (false, true, _) | (false, false, None) => {
+                container::ExifChange::Replace(writer::apply(&writer::empty_block(), &exif_ops)?)
+            }
+            (false, false, Some(block)) => {
+                container::ExifChange::Replace(writer::apply(&block, &exif_ops)?)
+            }
         }
     };
     let out = container::rebuilt(before.format, bytes, change, strip_all)?;
@@ -198,7 +206,8 @@ pub fn edit(bytes: &[u8], ops: &[Op]) -> Result<Edited> {
 }
 
 /// Refuse ops that cannot mean what they say: removing a tag the file does
-/// not have, touching an IFD pointer.
+/// not have, touching an IFD pointer or where image data is, or, in a TIFF
+/// file, how its image is decoded.
 fn check_ops(doc: &MetadataDoc, ops: &[Op]) -> Result<()> {
     for op in ops {
         let (ifd, tag) = match op {
@@ -209,6 +218,23 @@ fn check_ops(doc: &MetadataDoc, ops: &[Op]) -> Result<()> {
         if r.is_pointer() {
             return Err(Error::InvalidEdit(format!(
                 "{} is an IFD pointer, which silverfish keeps right itself",
+                r.label()
+            )));
+        }
+        let image_ifd = matches!(ifd, IfdKind::Ifd0 | IfdKind::Ifd1);
+        if image_ifd && tiff::DATA_TAGS.contains(&tag) {
+            return Err(Error::InvalidEdit(format!(
+                "{} says where image data is, which silverfish never moves",
+                r.label()
+            )));
+        }
+        if image_ifd
+            && doc.format == Format::Tiff
+            && tiff::IMAGE_TAGS.contains(&tag)
+            && !tiff::SETTABLE_IMAGE_TAGS.contains(&tag)
+        {
+            return Err(Error::InvalidEdit(format!(
+                "{} is part of how this TIFF's image is decoded, which silverfish does not change",
                 r.label()
             )));
         }
@@ -289,13 +315,19 @@ fn verify(
         Value(Value),
     }
     let old = compare::entries(before);
-    let mut expected: std::collections::BTreeMap<(IfdKind, u16), Expect> = if strip_all {
-        Default::default()
-    } else {
-        old.values()
-            .map(|(ifd, e)| ((*ifd, e.tag), Expect::Same))
-            .collect()
+    // Strip all keeps nothing, but in a TIFF file what its image is
+    // decoded by.
+    let kept = |ifd: IfdKind, tag: u16| {
+        !strip_all
+            || (format == Format::Tiff
+                && matches!(ifd, IfdKind::Ifd0 | IfdKind::Ifd1)
+                && tiff::IMAGE_TAGS.contains(&tag))
     };
+    let mut expected: std::collections::BTreeMap<(IfdKind, u16), Expect> = old
+        .values()
+        .filter(|(ifd, e)| kept(*ifd, e.tag))
+        .map(|(ifd, e)| ((*ifd, e.tag), Expect::Same))
+        .collect();
     for op in ops {
         match op {
             Op::Set { ifd, tag, value } => {
@@ -353,7 +385,7 @@ fn verify(
     }
 
     // The thumbnail's bytes, unless strip removed it with the rest.
-    if !strip_all {
+    if !strip_all || format == Format::Tiff {
         let thumbnail = |bytes: &[u8]| -> Result<Option<Vec<u8>>> {
             let Some(block) = container::parse(format, bytes)?.exif else {
                 return Ok(None);
@@ -362,6 +394,34 @@ fn verify(
         };
         if thumbnail(before_bytes)? != thumbnail(after_bytes)? {
             return fail("the thumbnail changed".into());
+        }
+    }
+
+    // A TIFF file is its own EXIF block: its image data must be where it
+    // was, byte for byte, and nothing the IFDs do not account for (image
+    // data, IFDs silverfish does not follow) may change at all.
+    if format == Format::Tiff {
+        let len = before_bytes.len() as u64;
+        if (after_bytes.len() as u64) < len {
+            return fail("the file got shorter".into());
+        }
+        let (old, new) = (tiff::parse(before_bytes)?, tiff::parse(after_bytes)?);
+        let ranges = old.data_ranges(len);
+        if new.data_ranges(len) != ranges {
+            return fail("the image data's offsets changed".into());
+        }
+        let mut known = vec![false; before_bytes.len()];
+        for (at, n) in old.known_ranges() {
+            let end = (at + n).min(len);
+            known[at.min(end) as usize..end as usize].fill(true);
+        }
+        for (at, n) in ranges {
+            known[at as usize..(at + n) as usize].fill(false);
+        }
+        if let Some(at) =
+            (0..before_bytes.len()).find(|&i| !known[i] && before_bytes[i] != after_bytes[i])
+        {
+            return fail(format!("byte {at}, outside what silverfish edits, changed"));
         }
     }
     Ok(())
