@@ -9,6 +9,11 @@ license.workspace = true
 # Container layer for JPEG, PNG and WebP (segments and chunks). TIFF files
 # are read by our own IFD layer instead.
 img-parts = "0.4"
+# The digest Photoshop keeps of a JPEG's IPTC, updated when it is edited.
+md-5 = "0.10"
+# XMP packets are XML; a PNG may compress its XMP with zlib.
+quick-xml = "0.38"
+miniz_oxide = "0.8"
 # Random names for the temporary files behind atomic writes.
 rand = "0.8"
 serde = { version = "1", features = ["derive"] }

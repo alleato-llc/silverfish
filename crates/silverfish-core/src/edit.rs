@@ -104,11 +104,16 @@ impl TagRef {
                 "{s} values are read from the MakerNote and are read only: silverfish keeps the MakerNote byte for byte"
             )));
         }
+        if section.is_some_and(|s| s.to_ascii_lowercase().starts_with("xmp")) {
+            return Err(bad(
+                "XMP is read only for now: silverfish shows it but does not write it yet".into(),
+            ));
+        }
         let ifd = section
             .map(|s| {
                 section_ifd(s).ok_or_else(|| {
                     bad(format!(
-                        "{s:?} is not a section: use TIFF, Exif, GPS, Interop or Thumbnail"
+                        "{s:?} is not a section: use TIFF, Exif, GPS, Interop, Thumbnail or IPTC"
                     ))
                 })
             })
@@ -166,6 +171,7 @@ fn section_ifd(name: &str) -> Option<IfdKind> {
         "exif" => Some(IfdKind::Exif),
         "gps" => Some(IfdKind::Gps),
         "interop" | "interoperability" => Some(IfdKind::Interop),
+        "iptc" => Some(IfdKind::Iptc),
         // Maker sections are read, never written.
         "canon" | "makernote" => None,
         _ => None,
@@ -181,6 +187,8 @@ pub fn section_label(ifd: IfdKind) -> &'static str {
         IfdKind::Gps => "GPS",
         IfdKind::Interop => "Interop",
         IfdKind::MakerNote => "MakerNote",
+        IfdKind::Iptc => "IPTC",
+        IfdKind::Xmp => "XMP",
     }
 }
 
@@ -208,6 +216,9 @@ pub fn parse_assignment(doc: &MetadataDoc, text: &str) -> Result<Op> {
 /// A value for `tag` from text. `stored` is the type and count the file
 /// already has for it, which the new value keeps.
 pub fn parse_value(tag: TagRef, text: &str, stored: Option<(u16, u32)>) -> Result<Value> {
+    if tag.ifd == IfdKind::Iptc {
+        return crate::iptc::parse_value(tag.tag, text);
+    }
     let label = tag.label();
     let bad = |why: String| Error::InvalidEdit(format!("{label}: {why}"));
     if tag.is_pointer() {

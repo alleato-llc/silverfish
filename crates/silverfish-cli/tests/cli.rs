@@ -333,3 +333,54 @@ fn canon_values_are_shown_got_and_never_set() {
         "{out}"
     );
 }
+
+#[test]
+fn iptc_is_set_got_and_removed_and_xmp_is_got() {
+    use silverfish_fixtures::xmp::{with_xmp, PACKET};
+    let dir = workdir();
+    let d = dir.path();
+    for name in ["photo.jpg", "photo.tiff"] {
+        let out = ok(&run_in(
+            d,
+            &["set", name, "IPTC:Keywords=dusk, boats", "IPTC:City=Genève"],
+        ));
+        assert!(
+            out.contains("+ IPTC:Keywords = dusk, boats"),
+            "{name}: {out}"
+        );
+        assert_eq!(ok(&run_in(d, &["get", name, "IPTC:City"])), "Genève\n");
+        // A bare name finds the dataset too.
+        assert_eq!(ok(&run_in(d, &["get", name, "Keywords"])), "dusk, boats\n");
+        let out = ok(&run_in(d, &["rm", name, "IPTC:City"]));
+        assert!(out.contains("- IPTC:City (was Genève)"), "{name}: {out}");
+        let out = ok(&run_in(d, &["show", name]));
+        assert!(out.contains("IPTC ("), "{name}: {out}");
+    }
+    let out = run_in(d, &["set", "photo.png", "IPTC:City=Basel"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("no standard place for IPTC"));
+
+    std::fs::write(d.join("xmp.webp"), with_xmp(Kind::WebP, PACKET, false)).unwrap();
+    assert_eq!(
+        ok(&run_in(d, &["get", "xmp.webp", "XMP-dc:title"])),
+        "Evening\n"
+    );
+    assert_eq!(
+        ok(&run_in(
+            d,
+            &[
+                "get",
+                "xmp.webp",
+                "XMP-iptcCore:CreatorContactInfo/CiAdrCity"
+            ]
+        )),
+        "Basel\n"
+    );
+    let out = run_in(d, &["set", "xmp.webp", "XMP-dc:title=Night"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("read only"),
+        "{}",
+        text(&out.stderr)
+    );
+}

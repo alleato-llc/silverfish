@@ -17,8 +17,8 @@ pub struct MetadataDoc {
     pub file_bytes: u64,
     /// The segments or chunks the file is made of, in file order.
     pub container: Vec<ContainerItem>,
-    /// The metadata, one section per IFD read (IPTC, XMP and ICC sections
-    /// join later in the build order).
+    /// The metadata: one section per IFD read, a maker's sections, the
+    /// IPTC, and one section per XMP namespace.
     pub sections: Vec<Section>,
     /// What could not be read, in words. A file with problems is still
     /// shown; these say what is missing from it.
@@ -37,11 +37,12 @@ impl MetadataDoc {
     }
 }
 
-/// One IFD's entries.
+/// One IFD's entries, or the IPTC's, or one XMP namespace's.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Section {
     /// What it is called: `TIFF`, `Exif`, `GPS`, `Interoperability`,
-    /// `Thumbnail` (or `Second image` in a TIFF file).
+    /// `Thumbnail` (or `Second image` in a TIFF file), a maker's (`Canon`),
+    /// `IPTC`, or an XMP group (`XMP-dc`).
     pub name: String,
     /// Which IFD it was read from.
     pub ifd: IfdKind,
@@ -50,9 +51,9 @@ pub struct Section {
     pub source: String,
     /// Its entries, in stored order.
     pub entries: Vec<Entry>,
-    /// What could not be read in this section alone. Only a maker's section
-    /// has these: a MakerNote silverfish cannot decode is reported here,
-    /// and does not stop the rest of the file from being read or edited.
+    /// What could not be read in this section alone: a MakerNote, IPTC or
+    /// XMP packet silverfish cannot read is reported here, and does not stop
+    /// the rest of the file from being read or edited.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub problems: Vec<String>,
 }

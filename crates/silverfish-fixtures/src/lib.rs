@@ -8,6 +8,8 @@
 //! engine's mistakes; one made independently can catch them.
 
 pub mod corpus;
+pub mod iptc;
+pub mod xmp;
 
 use std::io::Cursor;
 
@@ -294,6 +296,9 @@ pub enum Field {
     Long(Vec<u32>),
     Rational(Vec<(u32, u32)>),
     Undefined(Vec<u8>),
+    /// LONGs whose bytes are exactly these, whatever the byte order: a
+    /// byte stream stored as LONGs, as a TIFF's IPTC-NAA is.
+    LongBytes(Vec<u8>),
     /// A LONG holding the offset of another IFD in the same layout.
     Ifd(usize),
     /// A LONG holding the offset of the data after the last IFD.
@@ -325,6 +330,7 @@ impl Field {
             Field::Long(v) => (4, v.len() as u32),
             Field::Rational(v) => (5, v.len() as u32),
             Field::Undefined(v) => (7, v.len() as u32),
+            Field::LongBytes(v) => (4, v.len() as u32 / 4),
             Field::Ifd(_) | Field::Tail => (4, 1),
             // The count is the embedded IFD's size, filled in by `layout`.
             Field::Embedded(_) => (7, 0),
@@ -336,7 +342,9 @@ impl Field {
 
     fn encode(&self, order: Order, ifd_offsets: &[u32], tail: u32) -> Vec<u8> {
         match self {
-            Field::Byte(v) | Field::Undefined(v) | Field::AsciiBytes(v) => v.clone(),
+            Field::Byte(v) | Field::Undefined(v) | Field::AsciiBytes(v) | Field::LongBytes(v) => {
+                v.clone()
+            }
             Field::Ascii(s) => {
                 let mut b = s.as_bytes().to_vec();
                 b.push(0);
@@ -466,6 +474,11 @@ pub fn layout(order: Order, ifds: &[Ifd], tail: &[u8]) -> Vec<u8> {
 /// A whole uncompressed RGB TIFF, its pixels after the IFDs, with the EXIF
 /// IFDs when `with_exif`.
 fn tiff(order: Order, with_exif: bool) -> Vec<u8> {
+    layout(order, &tiff_ifds(with_exif), pixels().as_raw())
+}
+
+/// The IFDs of the strip TIFF fixture, its image data in the layout's tail.
+fn tiff_ifds(with_exif: bool) -> Vec<Ifd> {
     let (w, h) = SIZE;
     let image_tags: Ifd = vec![
         (0x0100, Field::Long(vec![w])),
@@ -478,12 +491,11 @@ fn tiff(order: Order, with_exif: bool) -> Vec<u8> {
         (0x0116, Field::Long(vec![h])),
         (0x0117, Field::Long(vec![w * h * 3])),
     ];
-    let ifds = if with_exif {
+    if with_exif {
         exif_ifds(image_tags)
     } else {
         vec![image_tags]
-    };
-    layout(order, &ifds, pixels().as_raw())
+    }
 }
 
 /// An uncompressed RGB TIFF with [`with_exif`]'s EXIF, in 16x16 tiles

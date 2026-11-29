@@ -31,6 +31,13 @@ pub enum IfdKind {
     /// A camera maker's IFD inside the Exif IFD's MakerNote (0x927C), read
     /// by that maker's [`crate::makernote::MakerNote`]. Read only.
     MakerNote,
+    /// Not an IFD: the IPTC datasets, numbered `record << 8 | dataset`
+    /// (see [`crate::iptc`]). Sections are keyed by this enum, and IPTC
+    /// edits are `Op`s like EXIF ones.
+    Iptc,
+    /// Not an IFD: the XMP packet's properties, by namespace. Read only for
+    /// now, and named, not numbered.
+    Xmp,
 }
 
 /// Tags whose value is the offset of another IFD, and which IFD it is.

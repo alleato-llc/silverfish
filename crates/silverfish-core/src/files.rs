@@ -236,6 +236,22 @@ pub fn get_with(source: &dyn Source, path: &Path, tag: &str) -> Result<(String, 
                 .ok_or_else(|| missing(&label));
         }
     }
+    // XMP is found by section and path: `XMP-dc:title`.
+    if let Some((section, name)) = tag
+        .split_once(':')
+        .filter(|(s, _)| s.trim().to_ascii_lowercase().starts_with("xmp"))
+    {
+        let doc = show_with(source, path)?;
+        let (section, name) = (section.trim(), name.trim());
+        return doc
+            .sections
+            .iter()
+            .filter(|s| s.ifd == crate::tiff::IfdKind::Xmp && s.name.eq_ignore_ascii_case(section))
+            .flat_map(|s| s.entries.iter().map(move |e| (s, e)))
+            .find(|(_, e)| e.name.eq_ignore_ascii_case(name))
+            .map(|(s, e)| (format!("{}:{}", s.name, e.name), e.clone()))
+            .ok_or_else(|| missing(&format!("{section}:{name}")));
+    }
     let r = TagRef::parse(tag)?;
     let doc = show_with(source, path)?;
     doc.sections

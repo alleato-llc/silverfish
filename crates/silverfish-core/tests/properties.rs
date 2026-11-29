@@ -183,6 +183,8 @@ fn step() -> impl Strategy<Value = Step> {
         text.prop_map(|t| Step::Set("Artist", t)),
         text.prop_map(|t| Step::Set("TIFF:Model", t)),
         text.prop_map(|t| Step::Set("Exif:LensModel", t)),
+        "[ -~]{1,32}".prop_map(|t| Step::Set("IPTC:City", t)),
+        text.prop_map(|t| Step::Set("IPTC:Headline", t)),
         (
             1990u32..2030,
             1u32..13,
@@ -201,7 +203,9 @@ fn step() -> impl Strategy<Value = Step> {
             "Exif:FNumber",
             "Exif:ExifVersion",
             "Artist",
-            "Exif:LensModel"
+            "Exif:LensModel",
+            "IPTC:City",
+            "IPTC:Headline"
         ])
         .prop_map(Step::Delete),
         prop::sample::select(vec![Preset::Gps, Preset::Serials, Preset::All]).prop_map(Step::Strip),
@@ -302,5 +306,84 @@ proptest! {
             bytes[start + at.index(note.raw.len())] = byte;
         }
         let _ = read(&bytes);
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Any bytes as an IPTC block read without a panic, every dataset
+    /// inside the block.
+    #[test]
+    fn any_iptc_block_reads_within_itself(block in bytes(300)) {
+        let iptc = silverfish_core::iptc::parse(&block);
+        for d in &iptc.datasets {
+            prop_assert!(d.offset as usize + d.stored.len() <= block.len());
+        }
+    }
+
+    /// A real IPTC block damaged, and any bytes as a Photoshop APP13, read
+    /// without a panic in a JPEG and a TIFF, and an IPTC edit of them is
+    /// refused or reads back exactly.
+    #[test]
+    fn damaged_iptc_and_photoshop_resources_never_panic(
+        edits in prop::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 0..8),
+        cut in prop::option::of(any::<prop::sample::Index>()),
+        noise in bytes(200),
+    ) {
+        use silverfish_fixtures::iptc::{jpeg_with_iptc, known_block, tiff_with_iptc, Digest};
+        let mut block = known_block(true);
+        for (at, byte) in edits {
+            let i = at.index(block.len());
+            block[i] = byte;
+        }
+        if let Some(cut) = cut {
+            block.truncate(cut.index(block.len()));
+        }
+        let mut files = vec![
+            jpeg_with_iptc(&block, Digest::Current),
+            tiff_with_iptc(Order::Little, &block),
+        ];
+        // Noise where the resources should be, and a real resource whose
+        // header is damaged.
+        files.push(silverfish_fixtures::iptc::jpeg_with_photoshop(&noise));
+        let mut resource = b"8BIM\x04\x04\x00\x00".to_vec();
+        resource.extend(noise.iter().take(4));
+        resource.extend(&block);
+        files.push(silverfish_fixtures::iptc::jpeg_with_photoshop(&resource));
+        for file in files {
+            let Ok(doc) = read(&file) else { continue };
+            let Ok(op) = parse_assignment(&doc, "IPTC:City=Basel") else { continue };
+            if let Ok(out) = edit(&file, &[op]) {
+                let after = read(&out.bytes).unwrap();
+                prop_assert_eq!(after.entry("IPTC", "City").map(|e| e.display.as_str()), Some("Basel"));
+            }
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Any bytes as an XMP packet, and the fixture packet damaged, read
+    /// without a panic in every format: a bad packet is a problem on its
+    /// own section, never on the file.
+    #[test]
+    fn any_xmp_packet_reads_safely(
+        noise in "\\PC{0,300}",
+        edits in prop::collection::vec((any::<prop::sample::Index>(), "[<>&;\"'=/a-z:#x ]"), 0..8),
+        kind in prop::sample::select(Kind::ALL.to_vec()),
+    ) {
+        use silverfish_fixtures::xmp::{with_xmp, PACKET};
+        let mut packet: Vec<char> = PACKET.chars().collect();
+        for (at, c) in edits {
+            let i = at.index(packet.len());
+            packet[i] = c.chars().next().unwrap();
+        }
+        let packet: String = packet.into_iter().collect();
+        for p in [noise.as_str(), packet.as_str()] {
+            let doc = read(&with_xmp(kind, p, false)).unwrap();
+            prop_assert!(doc.problems.is_empty(), "{:?}", doc.problems);
+        }
     }
 }

@@ -15,13 +15,17 @@ pub fn name(kind: IfdKind, tag: u16) -> Option<&'static str> {
         IfdKind::Gps => GPS,
         IfdKind::Interop => INTEROP,
         // A maker's tags are named by its MakerNote reader.
-        IfdKind::MakerNote => return None,
+        IfdKind::MakerNote | IfdKind::Xmp => return None,
+        IfdKind::Iptc => return crate::iptc::name(tag),
     };
     table.iter().find(|(t, _)| *t == tag).map(|(_, n)| *n)
 }
 
 /// The name to show for `tag`: its name, or its number when unknown.
 pub fn label(kind: IfdKind, tag: u16) -> String {
+    if kind == IfdKind::Iptc {
+        return crate::iptc::label(tag);
+    }
     name(kind, tag)
         .map(str::to_string)
         .unwrap_or_else(|| format!("Tag 0x{tag:04X}"))
@@ -43,6 +47,7 @@ pub fn find(name: &str) -> Vec<(IfdKind, u16)> {
             }
         }
     }
+    found.extend(crate::iptc::find(name).map(|tag| (IfdKind::Iptc, tag)));
     found
 }
 

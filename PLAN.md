@@ -311,6 +311,19 @@ Each step has an exit criterion; the next starts only when it holds.
    whose strip runs past the end would take appended metadata into its
    image, so image data past the end of a block is now a problem.
 7. **IPTC read and write, XMP read.** Exit: values match ExifTool's JSON.
+   **Done.** 93 IPTC values and 868 XMP values match ExifTool on the corpus
+   and the fixtures (`tests/oracle_iptc.rs`, `tests/oracle_xmp.rs`, which
+   model ExifTool's conversions: ISO dates, APEX, renamed properties). IPTC
+   sections join the `IfdKind` model as tags `record << 8 | dataset`, so
+   IPTC edits are `Op`s verified like EXIF's; ExifTool reads every IPTC
+   edit (corpus, Latin-1 and UTF-8 fixtures, IPTC added to a plain JPEG and
+   a TIFF) with no new warnings and every other dataset unchanged. A JPEG's
+   other Photoshop resources are verified byte for byte, and Photoshop's
+   IPTC digest is updated only when it was current, as ExifTool does. XMP
+   is read with quick-xml (no DTD, bounded depth and size). Found on the
+   way: the corpus's Pixel JPEG keeps half its XMP in Extended XMP, so that
+   is read too (chunks reassembled, MD5 checked against the GUID); IPTC's
+   CodedCharacterSet is text to ExifTool, not binary.
 8. **Oracle, then XMP write.** Exit: edits agree with xmp_toolkit, and
    untouched properties are byte-identical.
 9. **TUI** with the edit modal and a backup toggle.

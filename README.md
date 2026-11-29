@@ -6,11 +6,13 @@ pixel, and anything it does not understand kept exactly as it was. A command
 line, a terminal UI and a desktop window, sharing one engine.
 
 **Status: early.** `silverfish show` reads JPEG, PNG, WebP and TIFF files:
-their container, segment by segment, and their EXIF, every value typed,
-with a Canon MakerNote's values (lens, serial numbers, firmware, owner,
-camera settings) read out too.
-All four can be edited: set, remove and strip EXIF, with the original kept
-as a `.bak` the first time. IPTC and XMP come next; [PLAN.md](PLAN.md) has the design and the build order.
+their container, segment by segment, their EXIF, every value typed (with a
+Canon MakerNote's lens, serial numbers, firmware, owner and camera settings
+read out too), their IPTC, and their XMP, namespace by namespace.
+All four can be edited: set, remove and strip EXIF, and set and remove IPTC
+in JPEG and TIFF files, with the original kept as a `.bak` the first time.
+XMP is read only for now; writing it comes next. [PLAN.md](PLAN.md) has the
+design and the build order.
 
 ## Building
 
@@ -27,6 +29,8 @@ silverfish show photo.jpg --json                    # the same, as one JSON obje
 silverfish get photo.jpg Exif:DateTimeOriginal      # one value
 silverfish set photo.jpg Artist="Ana Ruiz" Exif:DateTimeOriginal="2020:02:20 20:20:20"
 silverfish rm photo.jpg Exif:LensSerialNumber
+silverfish set photo.jpg IPTC:Keywords="dusk, boats" IPTC:City="Genève"
+silverfish get photo.jpg XMP-dc:title               # XMP: by namespace and path
 silverfish strip photo.jpg gps                      # also: serials, all
 silverfish strip photo.jpg gps --dry-run            # what would change; nothing written
 silverfish diff photo.jpg.bak photo.jpg             # how two files' metadata differ
@@ -97,6 +101,16 @@ crafted value cannot drive your terminal.
 - Tools decode a MakerNote by Make and Model, so changing those can make its
   values unreadable even though its bytes are kept; silverfish says so when
   it happens.
+- **IPTC keeps its character set.** Text is written as UTF-8 when the IPTC
+  says so (dataset 1:90), else in its Latin-1; a Latin-1 IPTC that is all
+  ASCII gains 1:90 when new text needs it, and one that is not refuses
+  rather than change what its text means. Lengths are the IIM
+  specification's. A JPEG's other Photoshop resources are kept byte for
+  byte, and Photoshop's IPTC digest is updated when it was current.
+- **XMP is read as ExifTool groups it** (`XMP-dc`, `XMP-iptcCore`), arrays,
+  language alternatives and structures included (`History[2]/action`), and
+  a JPEG's Extended XMP with it. A packet that is not XMP is reported on its
+  own section and never stops the rest of the file from being edited.
 - **MakerNotes are read, never written.** Canon's values show in `show` and
   `get Canon:LensModel`, but cannot be set. `strip serials` removes the
   standard EXIF serials and says which serials a Canon MakerNote still

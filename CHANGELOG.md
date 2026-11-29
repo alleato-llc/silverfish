@@ -43,5 +43,16 @@ What changed in each release of silverfish. The format follows
   the image is decoded by are refused (resolution aside), and `strip all`
   keeps them with the colour profile. Image data that runs past the end of
   a file is reported as a problem, and such a file is not edited.
+- IPTC is read from a JPEG's Photoshop APP13 and a TIFF's IPTC-NAA tag,
+  with ExifTool's names, lists (Keywords) as lists, and dates and times
+  as ExifTool shows them; UTF-8 or Latin-1 as its 1:90 says. `set` and `rm`
+  edit it in JPEG and TIFF files (`IPTC:Keywords="one, two"`), with the
+  specification's lengths, other Photoshop resources kept, and the IPTC
+  digest kept current. PNG and WebP refuse IPTC, having no place for it.
+- XMP is read from all four formats (a PNG's compressed iTXt and a JPEG's
+  Extended XMP included) into sections named as ExifTool groups them, with
+  arrays, language alternatives and structures as paths
+  (`XMP-xmpMM:History[2]/action`). `get` reads it and `diff` compares it;
+  it is not written yet.
 - Text values end at their first NUL, as readers take them: makers' fixed
   fields no longer show their padding.
