@@ -9,9 +9,8 @@ line, a terminal UI and a desktop window, sharing one engine.
 their container, segment by segment, and their EXIF, every value typed,
 with a Canon MakerNote's values (lens, serial numbers, firmware, owner,
 camera settings) read out too.
-JPEG, PNG and WebP files can be edited: set, remove and strip EXIF, with the
-original kept as a `.bak` the first time. TIFF editing, IPTC and XMP come
-next; [PLAN.md](PLAN.md) has the design and the build order.
+All four can be edited: set, remove and strip EXIF, with the original kept
+as a `.bak` the first time. IPTC and XMP come next; [PLAN.md](PLAN.md) has the design and the build order.
 
 ## Building
 
@@ -87,8 +86,12 @@ crafted value cannot drive your terminal.
   not just unlink them.
 - **`strip all` keeps what the image needs to look the same:** a JPEG's
   JFIF, ICC and Adobe segments, a PNG's colour, transparency and animation
-  chunks, a WebP's image, alpha, animation and colour profile. Everything
-  else goes, katydid notes included.
+  chunks, a WebP's image, alpha, animation and colour profile, and a TIFF's
+  image tags (size, layout, compression, colour, resolution) and colour
+  profile. Everything else goes, katydid notes included.
+- **A TIFF's image stays where it is.** Its strips and tiles are never moved
+  or rewritten: grown metadata goes at the end of the file. The tags the
+  image is decoded by cannot be edited, apart from its resolution.
 - **A WebP becomes extended only when it has to.** Adding EXIF to a simple
   WebP gives it a VP8X header with the image's own size and alpha flag.
 - Tools decode a MakerNote by Make and Model, so changing those can make its

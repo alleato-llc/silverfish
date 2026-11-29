@@ -486,6 +486,56 @@ fn tiff(order: Order, with_exif: bool) -> Vec<u8> {
     layout(order, &ifds, pixels().as_raw())
 }
 
+/// An uncompressed RGB TIFF with [`with_exif`]'s EXIF, in 16x16 tiles
+/// rather than strips: four tiles, the bottom two padded past the image.
+pub fn tiled_tiff(order: Order) -> Vec<u8> {
+    let (w, h) = SIZE;
+    const T: u32 = 16;
+    let (across, down) = (w.div_ceil(T), h.div_ceil(T));
+    let tile_bytes = T * T * 3;
+    let ifds = |offsets: Vec<u32>| {
+        exif_ifds(vec![
+            (0x0100, Field::Long(vec![w])),
+            (0x0101, Field::Long(vec![h])),
+            (0x0102, Field::Short(vec![8, 8, 8])),
+            (0x0103, Field::Short(vec![1])),
+            (0x0106, Field::Short(vec![2])),
+            (0x0115, Field::Short(vec![3])),
+            (0x0142, Field::Long(vec![T])),
+            (0x0143, Field::Long(vec![T])),
+            (0x0144, Field::Long(offsets)),
+            (
+                0x0145,
+                Field::Long(vec![tile_bytes; (across * down) as usize]),
+            ),
+        ])
+    };
+    // Laid out once to learn where the tiles start; the offsets are the
+    // same size whatever they hold, so the second layout matches.
+    let start = layout(order, &ifds(vec![0; (across * down) as usize]), &[]).len() as u32;
+    let start = start + start % 2;
+    let offsets = (0..across * down).map(|i| start + i * tile_bytes).collect();
+    let img = pixels();
+    let mut tiles = Vec::new();
+    for ty in 0..down {
+        for tx in 0..across {
+            for y in ty * T..(ty + 1) * T {
+                for x in tx * T..(tx + 1) * T {
+                    let px = if x < w && y < h {
+                        img.get_pixel(x, y).0
+                    } else {
+                        [0; 3]
+                    };
+                    tiles.extend(px);
+                }
+            }
+        }
+    }
+    let out = layout(order, &ifds(offsets), &tiles);
+    debug_assert_eq!(out.len() as u32, start + tiles.len() as u32);
+    out
+}
+
 /// A file of `kind` carrying `block` as its EXIF, as [`with_exif`] places
 /// it. For [`Kind::Tiff`] the block is the file, and comes back as it is.
 pub fn wrap(kind: Kind, block: &[u8]) -> Vec<u8> {

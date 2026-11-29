@@ -213,9 +213,15 @@ pub(crate) fn rebuilt(
         Format::Jpeg => jpeg_rebuilt(bytes, change, strip_all),
         Format::Png => png_rebuilt(bytes, change, strip_all),
         Format::WebP => webp_rebuilt(bytes, change, strip_all),
-        Format::Tiff => Err(Error::InvalidEdit(
-            "silverfish cannot edit TIFF files yet; it reads them".into(),
-        )),
+        // A TIFF file's EXIF block is the file: the edited block is the
+        // edited file, and there is no segment to remove.
+        Format::Tiff => match change {
+            ExifChange::Keep => Ok(bytes.to_vec()),
+            ExifChange::Replace(block) => Ok(block),
+            ExifChange::Remove => Err(Error::InvalidEdit(
+                "a TIFF file's EXIF is the file; strip all removes its tags instead".into(),
+            )),
+        },
     }
 }
 

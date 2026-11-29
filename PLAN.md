@@ -297,7 +297,19 @@ Each step has an exit criterion; the next starts only when it holds.
    PNG and WebP, and EXIF added to a simple WebP (with alpha too) and a
    plain PNG, without warnings.
 6. **TIFF files** on our own IFD layer. Exit: the same, plus strip and tile
-   offsets unchanged after every edit.
+   offsets unchanged after every edit. **Done.** The step 3 writer needed
+   only `strip all` inside the block (it keeps the tags the image is
+   decoded by, `tiff::IMAGE_TAGS`, and the ICC profile). Verify adds two
+   TIFF checks: the image data is at the same offsets byte for byte, and no
+   byte outside the IFDs and values silverfish parsed changes, which keeps
+   SubIFDs and later pages safe without following them. Data tags are
+   refused in every format, decoding tags in TIFF. On the corpus TIFFs and
+   strip and tiled fixtures, in both byte orders, ExifTool's `-validate`
+   reports no new warnings after any edit, `strip all` included, finds the
+   strips and tiles where they were, and the `image` crate decodes the
+   same pixels. Found on the way, by the property test: a truncated TIFF
+   whose strip runs past the end would take appended metadata into its
+   image, so image data past the end of a block is now a problem.
 7. **IPTC read and write, XMP read.** Exit: values match ExifTool's JSON.
 8. **Oracle, then XMP write.** Exit: edits agree with xmp_toolkit, and
    untouched properties are byte-identical.

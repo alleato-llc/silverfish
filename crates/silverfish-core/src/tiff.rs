@@ -268,3 +268,110 @@ impl Reader<'_> {
         })
     }
 }
+
+/// Tags that say where an image's data is: strip and tile offsets with
+/// their byte counts, EXIF's thumbnail, and a TIFF's SubIFDs. Nothing but
+/// silverfish's own layout may change them, and none of them is edited.
+pub const DATA_TAGS: [u16; 7] = [0x0111, 0x0117, 0x0144, 0x0145, 0x0201, 0x0202, 0x014A];
+
+/// The tags a TIFF image is decoded by (TIFF 6.0's baseline and the
+/// extensions for colour, tiles and JPEG), its data tags among them. In a
+/// TIFF file they are not edited, and `strip all` keeps them, with the
+/// colour profile; the resolution tags are among them for that reason but
+/// can be set.
+pub const IMAGE_TAGS: [u16; 50] = [
+    0x00FE, 0x00FF, 0x0100, 0x0101, 0x0102, 0x0103, 0x0106, 0x0107, 0x0108, 0x0109, 0x010A, 0x0111,
+    0x0115, 0x0116, 0x0117, 0x0118, 0x0119, 0x011A, 0x011B, 0x011C, 0x0122, 0x0123, 0x0124, 0x0125,
+    0x0128, 0x012D, 0x013D, 0x013E, 0x013F, 0x0140, 0x0141, 0x0142, 0x0143, 0x0144, 0x0145, 0x014A,
+    0x014C, 0x0152, 0x0153, 0x0154, 0x0155, 0x015B, 0x0200, 0x0201, 0x0202, 0x0211, 0x0212, 0x0213,
+    0x0214, 0x8773,
+];
+
+/// The image tags a TIFF's edits may still set: its resolution.
+pub const SETTABLE_IMAGE_TAGS: [u16; 3] = [0x011A, 0x011B, 0x0128];
+
+impl Tiff {
+    /// Where each IFD's image data lies, as (offset, length): its strips,
+    /// its tiles, or an EXIF thumbnail. Pairs whose counts disagree are
+    /// cut to the shorter list; what reaches past the block's `len` bytes is
+    /// cut at its end (and [`Tiff::data_past_end`] says so).
+    pub fn data_ranges(&self, len: u64) -> Vec<(u64, u64)> {
+        self.ifds
+            .iter()
+            .flat_map(|ifd| self.claimed_data(ifd))
+            .map(|(at, n)| {
+                let at = at.min(len);
+                (at, n.min(len - at))
+            })
+            .collect()
+    }
+
+    /// The first image data that reaches past the block's `len` bytes, as
+    /// (IFD, offset, length). Something appended to such a block would land
+    /// in what the image claims, so it is a problem, not just a short file.
+    pub fn data_past_end(&self, len: u64) -> Option<(IfdKind, u64, u64)> {
+        self.ifds.iter().find_map(|ifd| {
+            self.claimed_data(ifd)
+                .into_iter()
+                .find(|&(at, n)| at.saturating_add(n) > len)
+                .map(|(at, n)| (ifd.kind, at, n))
+        })
+    }
+
+    /// Image data as `ifd` claims it, unchecked.
+    fn claimed_data(&self, ifd: &Ifd) -> Vec<(u64, u64)> {
+        let uints = |e: &RawEntry| -> Vec<u64> {
+            match e.type_code {
+                3 => e
+                    .bytes
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&b| {
+                        u64::from(if self.little {
+                            u16::from_le_bytes(b)
+                        } else {
+                            u16::from_be_bytes(b)
+                        })
+                    })
+                    .collect(),
+                4 | 13 => e
+                    .bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|&b| {
+                        u64::from(if self.little {
+                            u32::from_le_bytes(b)
+                        } else {
+                            u32::from_be_bytes(b)
+                        })
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            }
+        };
+        let get = |tag: u16| ifd.entries.iter().find(|e| e.tag == tag).map(uints);
+        let mut ranges = Vec::new();
+        for (offsets, counts) in [(0x0111, 0x0117), (0x0144, 0x0145), (0x0201, 0x0202)] {
+            if let (Some(at), Some(n)) = (get(offsets), get(counts)) {
+                ranges.extend(at.into_iter().zip(n));
+            }
+        }
+        ranges
+    }
+
+    /// Every byte range the parse accounts for: the header, each IFD's
+    /// table, each value stored outside its entry. What lies elsewhere (image
+    /// data, IFDs silverfish does not follow) is not silverfish's to change.
+    pub fn known_ranges(&self) -> Vec<(u64, u64)> {
+        let mut ranges = vec![(0, 8)];
+        for ifd in &self.ifds {
+            ranges.push((u64::from(ifd.offset), 2 + 12 * ifd.entries.len() as u64 + 4));
+            for e in ifd.entries.iter().filter(|e| !e.inline) {
+                ranges.push((u64::from(e.value_offset), e.bytes.len() as u64));
+            }
+        }
+        ranges
+    }
+}

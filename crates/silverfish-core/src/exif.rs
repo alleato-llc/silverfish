@@ -47,8 +47,13 @@ pub(crate) fn sections(format: Format, block: &ExifBlock) -> (Vec<Section>, Vec<
         })
         .collect();
     sections.extend(maker_sections(&sections, block, parsed.little));
-    let problems = parsed
-        .problems
+    let mut problems: Vec<String> = parsed.problems.clone();
+    if let Some((kind, at, n)) = parsed.data_past_end(block.bytes.len() as u64) {
+        problems.push(format!(
+            "{kind:?}'s image data ({n} bytes at offset {at}) runs past the end of the block"
+        ));
+    }
+    let problems = problems
         .into_iter()
         .map(|p| format!("{}: {p}", block.source))
         .collect();
