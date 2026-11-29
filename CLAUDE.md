@@ -19,7 +19,9 @@ changes. `README.md` is the user-facing description.
     moves chunks),
     `tiff.rs` (the IFD parser: bounded, loop-safe, problems not panics),
     `value.rs` (typed values), `tags.rs` (names and readings by IFD),
-    `exif.rs` (IFDs to sections), `iptc.rs` (IIM datasets: names, the
+    `exif.rs` (IFDs to sections), `preview.rs` (the one place pixels are
+    decoded: a picture for the window, capped and given a deadline),
+    `iptc.rs` (IIM datasets: names, the
     parser, character sets, rewriting a block with untouched datasets byte
     for byte), `photoshop.rs` (a JPEG APP13's resources and the IPTC
     digest), `xmp.rs` (the packet through quick-xml into sections by
@@ -54,8 +56,16 @@ changes. `README.md` is the user-facing description.
 - `crates/silverfish-oracle`: outside the workspace (its own `Cargo.lock`),
   because it builds Adobe's C++ XMP Toolkit (`xmp_toolkit`). Its tests
   compare silverfish's XMP reading and writing with the toolkit's.
-- Coming, per `PLAN.md`: `silverfish-gui` (on `../rime/rime`, inside the
-  workspace).
+- `crates/silverfish-gui`: the window, on `../rime/rime` (built against
+  rime `b50b05b`; read `../rime/ICED.md` before writing iced code).
+  `App::step` (`app.rs`) is a pure transition returning `Effect`s
+  (copying, and decoding a preview off the window's thread);
+  `view.rs` draws it from rime's components; `main.rs` turns effects into
+  iced tasks and supplies the native Open dialog. Like the TUI it previews
+  pending edits through `files::preview_with` and saves through
+  `files::edit_with`. Tests drive `App::step` and click and type through
+  `iced_test`'s simulator (`tests/gui.rs`; text inputs are found by their
+  ids, `view::FILTER` and the like).
 
 ## Gate
 
@@ -129,6 +139,12 @@ those are set aside rather than matched.
   block's character set. A JPEG's other Photoshop resources are verified
   byte for byte, and a current IPTC digest must stay current; a stale one is
   left stale, as it was.
+- **Pixels are decoded only for a preview, and never trusted.**
+  `preview::picture` caps an image's sides and memory before decoding and
+  runs the decoder on its own thread with a deadline; one that overruns is
+  abandoned with an error, never waited on. Metadata is never read or
+  written through it. A frontend decodes off its own thread
+  (`Effect::Decode` in the GUI).
 - **XMP accepts no DTD**, so no entity expands; depth and size are bounded.
   A packet that does not read is a problem on its XMP section, never on the
   file. Extended XMP is read only when its chunks fit together and its MD5
@@ -143,6 +159,25 @@ those are set aside rather than matched.
 - **The first save keeps the original as `.bak`**, and a later save never
   replaces an existing `.bak`; `restore` renames it back. Unless the user
   turned backups off.
+
+## The GUI is checked headless
+
+Every test, golden and review capture of the window renders through
+`iced_test`'s simulator with the software renderer (tiny-skia; the helper
+in `tests/support/headless.rs` forces it, since iced would take a GPU when
+it can). No window opens and nothing needs a display or a screen-recording
+permission. For that to be the whole truth the window draws everything
+itself: do not add native window material, a custom title bar or anything
+else only a real window shows.
+
+- `tests/golden.rs` compares four states, pixel for pixel, with
+  `crates/silverfish-gui/golden/*.png` (macOS only, where they were drawn).
+  On a mismatch it writes `<name>.actual.png`: look at it, and if the change
+  is meant, accept it with `SILVERFISH_UPDATE_GOLDENS=1 cargo test -p
+  silverfish-gui --test golden` and commit the goldens with the change.
+- To look at a state: `SILVERFISH_SHOT=/tmp/x.png cargo run -p
+  silverfish-gui --example shot -- photo.jpg` (options in
+  `examples/shot.rs`). Look at the picture after any change to the view.
 
 ## Conventions
 

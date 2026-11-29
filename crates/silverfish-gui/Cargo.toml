@@ -1,0 +1,29 @@
+[package]
+name = "silverfish-gui"
+description = "The silverfish window: show and edit image metadata."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "silverfish-gui"
+path = "src/main.rs"
+
+[dependencies]
+silverfish-core = { workspace = true }
+# The house component kit and theming (sibling repo). iced is re-exported as
+# rime::iced; depending on it directly as well is for the application entry
+# point, and cargo unifies the two to one 0.14.x.
+rime = { path = "../../../rime/rime" }
+iced = { version = "0.14", features = ["advanced"] }
+# The native Open dialog; iced has none.
+rfd = "0.15"
+
+[dev-dependencies]
+silverfish-fixtures = { workspace = true }
+# Headless rendering: the simulator the tests drive, and the software
+# renderer (tiny-skia) the goldens and review captures are drawn with. No
+# window opens.
+iced_test = "0.14"
+png = "0.17"
+tempfile = "3"

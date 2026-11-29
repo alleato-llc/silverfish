@@ -8,6 +8,7 @@ members = [
     "crates/silverfish-cli",
     "crates/silverfish-fixtures",
     "crates/silverfish-tui",
+    "crates/silverfish-gui",
 ]
 # The oracle links Adobe's C++ XMP toolkit and runs ExifTool. Kept out so a
 # normal `cargo test --workspace` never needs a C++ toolchain (PLAN.md).

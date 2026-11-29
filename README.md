@@ -125,6 +125,16 @@ crafted value cannot drive your terminal.
   standard EXIF serials and says which serials a Canon MakerNote still
   holds; only `strip all` removes those, with the whole MakerNote.
 
+### In a window
+
+`silverfish-gui [files]` (`cargo run --release -p silverfish-gui`) shows the
+open files with a preview of each, each file's tags on EXIF, IPTC, XMP and
+Container tabs with a filter, and the selected tag's type, place and bytes. Edit, add, remove and
+strip as in the terminal; unsaved changes are listed and marked until Save.
+Restore original appears when a file has a `.bak`; Settings holds the
+backup setting (shared with the command line) and the appearance. Files can
+be dropped on the window.
+
 ### In the terminal
 
 `silverfish tui` (or `silverfish tui photos/ a.jpg`) opens the files, or a

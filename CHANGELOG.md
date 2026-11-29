@@ -60,6 +60,11 @@ What changed in each release of silverfish. The format follows
 - `strip gps` and `strip serials` also remove XMP's copies of the location
   and the serial numbers, which they used to leave.
 - A strip on a file with no EXIF no longer adds an empty EXIF block.
+- `silverfish-gui`: the window, on rime, with the open files and a preview
+  of each (decoded with a deadline, turned by its orientation), tabbed tags
+  with a filter, a detail pane with the bytes, edit, add, remove and strip,
+  unsaved changes listed until saved, Restore original, and settings for
+  backups and the appearance.
 - `silverfish tui`: a terminal UI over files or folders, with a file list,
   each file's sections and tags, a detail and hex pane, a filter, edits
   that wait (marked) until saved, undo and discard, strip, restore of the

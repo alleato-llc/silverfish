@@ -463,3 +463,14 @@ proptest! {
         }
     }
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// A damaged image never panics the preview: it decodes, or it is an
+    /// error.
+    #[test]
+    fn a_damaged_image_never_panics_the_preview(data in damaged()) {
+        let _ = silverfish_core::preview::picture(&data, None);
+    }
+}
