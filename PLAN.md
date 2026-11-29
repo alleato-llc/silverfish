@@ -341,7 +341,16 @@ Each step has an exit criterion; the next starts only when it holds.
    that they not be edited in place, so silverfish rewrites them; `strip
    gps` and `strip serials` left XMP's copies, and a strip on a file with
    no EXIF added an empty block. Both fixed.
-9. **TUI** with the edit modal and a backup toggle.
+9. **TUI** with the edit modal and a backup toggle. **Done:** `silverfish
+   tui`, the file list, section and tag list, detail and hex pane, `/`
+   filter, edit and add dialogs, strip, pending edits marked until saved,
+   undo and discard, restore when a `.bak` exists, and the backup setting,
+   saved. The frontend decides nothing: pending edits are previewed by a new
+   `files::preview_with` (the core's verified edit, in memory), so an edit
+   that cannot be made is refused when typed, and tags are named for
+   editing by `edit::reference` (tested: every entry's reference and text
+   set back changes nothing). 8 tests drive it by keys and check the files
+   on disk.
 10. **GUI** on rime, with the backup setting in its settings pane.
 11. **Release 0.1.0:** a corpus run on Javier's machine, README,
     CHANGELOG, the agent skill.

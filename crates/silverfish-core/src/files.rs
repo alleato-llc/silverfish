@@ -131,27 +131,7 @@ pub fn edit_with(source: &dyn Source, sink: &dyn Sink, req: &EditRequest) -> Res
             return Err(Error::Exists(out.clone()));
         }
     }
-    let bytes = source
-        .read(&req.path)
-        .map_err(|e| with_path(e, &req.path))?;
-    let named = |e: Error| match e {
-        Error::Unsupported(why) => Error::Unsupported(format!("{}: {why}", req.path.display())),
-        Error::Malformed(why) => Error::Malformed(format!("{}: {why}", req.path.display())),
-        Error::InvalidEdit(why) => Error::InvalidEdit(format!("{}: {why}", req.path.display())),
-        other => other,
-    };
-    let doc = crate::read(&bytes).map_err(named)?;
-    let ops = req
-        .specs
-        .iter()
-        .map(|spec| match spec {
-            EditSpec::Set(text) => parse_assignment(&doc, text),
-            EditSpec::Remove(text) => parse_removal(&doc, text),
-            EditSpec::Strip(preset) => Ok(Op::Strip(*preset)),
-        })
-        .collect::<Result<Vec<Op>>>()
-        .map_err(named)?;
-    let edited = crate::edit(&bytes, &ops).map_err(named)?;
+    let edited = prepare(source, &req.path, &req.specs)?;
 
     let saved = if req.dry_run {
         Saved::DryRun
@@ -183,6 +163,57 @@ pub fn edit_with(source: &dyn Source, sink: &dyn Sink, req: &EditRequest) -> Res
         notes: edited.notes,
         saved,
     })
+}
+
+/// `specs` made on the file at `path`, in memory and verified, with
+/// failures named after the file.
+fn prepare(source: &dyn Source, path: &Path, specs: &[EditSpec]) -> Result<crate::Edited> {
+    let bytes = source.read(path).map_err(|e| with_path(e, path))?;
+    let named = |e: Error| match e {
+        Error::Unsupported(why) => Error::Unsupported(format!("{}: {why}", path.display())),
+        Error::Malformed(why) => Error::Malformed(format!("{}: {why}", path.display())),
+        Error::InvalidEdit(why) => Error::InvalidEdit(format!("{}: {why}", path.display())),
+        other => other,
+    };
+    let doc = crate::read(&bytes).map_err(named)?;
+    let ops = specs
+        .iter()
+        .map(|spec| match spec {
+            EditSpec::Set(text) => parse_assignment(&doc, text),
+            EditSpec::Remove(text) => parse_removal(&doc, text),
+            EditSpec::Strip(preset) => Ok(Op::Strip(*preset)),
+        })
+        .collect::<Result<Vec<Op>>>()
+        .map_err(named)?;
+    crate::edit(&bytes, &ops).map_err(named)
+}
+
+/// What a file would hold after `specs`: the edit made and verified in
+/// memory, nothing written. A frontend shows this while edits are
+/// pending, before the user saves.
+#[derive(Clone, Debug)]
+pub struct Preview {
+    /// The document the edited file would read as.
+    pub doc: MetadataDoc,
+    /// What would change.
+    pub changes: Vec<Change>,
+    /// Things worth knowing about the edit.
+    pub notes: Vec<String>,
+}
+
+/// [`Preview`] of `specs` on the file at `path`.
+pub fn preview_with(source: &dyn Source, path: &Path, specs: &[EditSpec]) -> Result<Preview> {
+    let edited = prepare(source, path, specs)?;
+    Ok(Preview {
+        doc: crate::read(&edited.bytes)?,
+        changes: edited.changes,
+        notes: edited.notes,
+    })
+}
+
+/// Whether `path` has a backup that `restore` would put back.
+pub fn has_backup_with(sink: &dyn Sink, path: &Path) -> bool {
+    sink.exists(&backup_path(path))
 }
 
 /// Put `path`'s backup back over it, undoing every save since the first.

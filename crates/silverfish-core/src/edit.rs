@@ -91,6 +91,46 @@ fn xmp_entry<'a>(
     }
 }
 
+/// How a person names `entry` of `section` to edit it, as `set` and `rm`
+/// take it: `Exif:FNumber`, `IPTC:Keywords`, `XMP-dc:title`, a tag with
+/// no name by number (`Exif:0xA500`). `None` for what is read only: a
+/// maker's values.
+pub fn reference(section: &crate::doc::Section, entry: &crate::doc::Entry) -> Option<String> {
+    let prefix = match section.ifd {
+        IfdKind::Ifd0 => "TIFF",
+        IfdKind::Ifd1 => "IFD1",
+        IfdKind::Exif => "Exif",
+        IfdKind::Gps => "GPS",
+        IfdKind::Interop => "Interop",
+        IfdKind::Iptc => "IPTC",
+        IfdKind::Xmp => return Some(format!("{}:{}", section.name, entry.name)),
+        IfdKind::MakerNote => return None,
+    };
+    let known = match section.ifd {
+        IfdKind::Iptc => crate::iptc::name(entry.tag).is_some(),
+        IfdKind::Ifd1 => tags::name(IfdKind::Ifd0, entry.tag).is_some(),
+        ifd => tags::name(ifd, entry.tag).is_some(),
+    };
+    Some(if known {
+        format!("{prefix}:{}", entry.name)
+    } else {
+        format!("{prefix}:0x{:04X}", entry.tag)
+    })
+}
+
+/// The text an edit of `entry` starts from: its value as `set` takes it
+/// back (`28/10`, not a reading such as GPS's degrees and minutes).
+pub fn edit_text(section: &crate::doc::Section, entry: &crate::doc::Entry) -> String {
+    match section.ifd {
+        IfdKind::Iptc | IfdKind::Xmp => entry.display.clone(),
+        _ => match &entry.value {
+            Value::Ascii(items) => items.join(" "),
+            Value::Undefined(_) => entry.display.clone(),
+            other => other.display(),
+        },
+    }
+}
+
 /// A tag to remove, as a person names it, turned into an [`Op`].
 pub fn parse_removal(doc: &MetadataDoc, text: &str) -> Result<Op> {
     if let Some((section, path)) = xmp_ref(text) {

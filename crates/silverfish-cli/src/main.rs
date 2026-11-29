@@ -24,6 +24,7 @@ fn main() -> ExitCode {
         Command::Diff(args) => commands::diff::run(args),
         Command::Restore(args) => commands::edit::restore(args),
         Command::Config(args) => commands::config::run(args),
+        Command::Tui(args) => silverfish_tui::run(&args.paths).map_err(|e| e.to_string()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

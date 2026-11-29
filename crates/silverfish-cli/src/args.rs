@@ -37,6 +37,14 @@ pub enum Command {
     Restore(RestoreArgs),
     /// Show or change the settings: `config backup on|off`.
     Config(ConfigArgs),
+    /// Browse and edit files in the terminal.
+    Tui(TuiArgs),
+}
+
+#[derive(Args)]
+pub struct TuiArgs {
+    /// Images, or folders of them; the current folder when none is given.
+    pub paths: Vec<PathBuf>,
 }
 
 #[derive(Args)]

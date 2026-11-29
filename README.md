@@ -10,7 +10,8 @@ their container, segment by segment, their EXIF, every value typed (with a
 Canon MakerNote's lens, serial numbers, firmware, owner and camera settings
 read out too), their IPTC, and their XMP, namespace by namespace.
 All four can be edited: set, remove and strip EXIF and XMP, and IPTC in
-JPEG and TIFF files, with the original kept as a `.bak` the first time.
+JPEG and TIFF files, with the original kept as a `.bak` the first time,
+from the command line or in a terminal UI.
 [PLAN.md](PLAN.md) has the design and the build order.
 
 ## Building
@@ -123,6 +124,16 @@ crafted value cannot drive your terminal.
   `get Canon:LensModel`, but cannot be set. `strip serials` removes the
   standard EXIF serials and says which serials a Canon MakerNote still
   holds; only `strip all` removes those, with the whole MakerNote.
+
+### In the terminal
+
+`silverfish tui` (or `silverfish tui photos/ a.jpg`) opens the files, or a
+folder's images, side by side with each one's sections and tags and a
+detail pane with the bytes. `e` edits the tag under the cursor, `a` adds
+one (`TAG=VALUE`), `d` removes it, `x` strips GPS, serials or everything,
+`/` filters. Edits wait, marked, until `w` saves them (verified, with the
+`.bak` as for `set`); `u` undoes the last, `r` restores the `.bak`, `b`
+turns backups on or off, `?` lists the keys.
 
 Results go to stdout and errors to stderr, as one line starting
 `silverfish: `. The exit status is 0 on success, 1 on failure and 2 for a
