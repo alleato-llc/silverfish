@@ -387,3 +387,79 @@ proptest! {
         }
     }
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(96))]
+
+    /// XMP edits in any order and number, each on the last one's output, in
+    /// any format, starting with a packet or without one: every result reads
+    /// cleanly and holds what was set.
+    #[test]
+    fn any_chain_of_xmp_edits_stays_readable_and_exact(
+        kind in prop::sample::select(Kind::ALL.to_vec()),
+        with_packet in any::<bool>(),
+        steps in prop::collection::vec(
+            prop_oneof![
+                ("[ -~]{1,60}", prop::sample::select(vec![
+                    "XMP-dc:title", "XMP-photoshop:City", "XMP-xmp:CreatorTool", "XMP-photoshop:Headline",
+                ])).prop_map(|(v, t)| (t, Some(v))),
+                prop::sample::select(vec![
+                    "XMP-dc:title", "XMP-photoshop:City", "XMP-xmp:CreatorTool", "XMP-xmpMM:History", "XMP-dc:subject",
+                ]).prop_map(|t| (t, None)),
+            ],
+            1..10,
+        ),
+    ) {
+        use silverfish_fixtures::xmp::{with_xmp, PACKET};
+        let mut bytes = if with_packet { with_xmp(kind, PACKET, false) } else { with_exif(kind, Order::Little) };
+        for (tag, value) in steps {
+            let doc = read(&bytes).unwrap();
+            let op = match &value {
+                Some(v) => parse_assignment(&doc, &format!("{tag}={v}")).unwrap(),
+                None => {
+                    let (section, path) = tag.split_once(':').unwrap();
+                    let present = doc.sections.iter().filter(|s| s.name == section).flat_map(|s| &s.entries)
+                        .any(|e| e.name == path || e.name.starts_with(&format!("{path}[")));
+                    if !present {
+                        continue;
+                    }
+                    silverfish_core::edit::parse_removal(&doc, tag).unwrap()
+                }
+            };
+            let out = edit(&bytes, &[op]).map_err(|e| TestCaseError::fail(format!("{tag} {value:?}: {e}")))?;
+            let after = read(&out.bytes).unwrap();
+            prop_assert!(after.problems.is_empty(), "{:?}", after.problems);
+            let (section, path) = tag.split_once(':').unwrap();
+            let shown = after.entry(section, path).map(|e| e.display.clone());
+            prop_assert_eq!(shown, value.clone());
+            bytes = out.bytes;
+        }
+    }
+
+    /// An XMP edit of a damaged packet never panics; when it is made, the
+    /// value reads back.
+    #[test]
+    fn an_xmp_edit_of_a_damaged_packet_never_panics(
+        edits in prop::collection::vec((any::<prop::sample::Index>(), "[<>&;\"'=/a-z:# ]"), 0..6),
+        kind in prop::sample::select(Kind::ALL.to_vec()),
+    ) {
+        use silverfish_fixtures::xmp::{with_xmp, PACKET};
+        let mut packet: Vec<char> = PACKET.chars().collect();
+        for (at, c) in edits {
+            let i = at.index(packet.len());
+            packet[i] = c.chars().next().unwrap();
+        }
+        let packet: String = packet.into_iter().collect();
+        let bytes = with_xmp(kind, &packet, false);
+        let doc = read(&bytes).unwrap();
+        for text in ["XMP-photoshop:City=Bern", "XMP-dc:title=Night"] {
+            let Ok(op) = parse_assignment(&doc, text) else { continue };
+            if let Ok(out) = edit(&bytes, &[op]) {
+                let (tag, value) = text.split_once('=').unwrap();
+                let (section, path) = tag.split_once(':').unwrap();
+                let after = read(&out.bytes).unwrap();
+                prop_assert_eq!(after.entry(section, path).map(|e| e.display.as_str()), Some(value));
+            }
+        }
+    }
+}

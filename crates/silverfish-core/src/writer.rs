@@ -202,6 +202,11 @@ pub(crate) fn apply(block: &[u8], ops: &[Op]) -> Result<Vec<u8>> {
                     });
                 }
             }
+            Op::SetXmp { .. } | Op::DeleteXmp { .. } => {
+                return Err(Error::InvalidEdit(
+                    "XMP is written as its packet, not as EXIF".into(),
+                ))
+            }
             Op::Strip(Preset::All) => {
                 for kind in [IfdKind::Interop, IfdKind::Exif, IfdKind::Gps] {
                     if let Some(i) = works.iter().position(|w| w.kind == kind && !w.removed) {

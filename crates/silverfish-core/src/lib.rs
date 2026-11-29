@@ -69,21 +69,7 @@ pub fn read(bytes: &[u8]) -> Result<MetadataDoc> {
             .extend(parsed.into_iter().flat_map(|p| p.problems));
         sections.push(section);
     }
-    let packet = match format {
-        Format::Tiff => sections
-            .iter()
-            .filter(|s| s.ifd == IfdKind::Ifd0)
-            .flat_map(|s| &s.entries)
-            .find(|e| e.tag == TIFF_XMP)
-            .map(|e| container::XmpPacket {
-                source: "TIFF:0x02BC".into(),
-                bytes: Some(e.raw.clone()),
-                extended: None,
-                problems: Vec::new(),
-            }),
-        _ => container::xmp_packet(format, bytes)?,
-    };
-    if let Some(packet) = packet {
+    if let Some(packet) = xmp_location(format, bytes, &sections)? {
         let mut xmp = match &packet.bytes {
             Some(b) => xmp::sections(b, &packet.source),
             None => Vec::new(),
@@ -150,6 +136,47 @@ fn iptc_block(
                 problems: Vec::new(),
             })),
         Format::Png | Format::WebP => Ok(None),
+    }
+}
+
+/// Where a file keeps its XMP: a JPEG's APP1 (and Extended XMP), a PNG's
+/// iTXt, a WebP's `XMP ` chunk, a TIFF's IFD0 tag 700.
+fn xmp_location(
+    format: Format,
+    bytes: &[u8],
+    sections: &[Section],
+) -> Result<Option<container::XmpPacket>> {
+    match format {
+        Format::Tiff => Ok(sections
+            .iter()
+            .filter(|s| s.ifd == IfdKind::Ifd0)
+            .flat_map(|s| &s.entries)
+            .find(|e| e.tag == TIFF_XMP)
+            .map(|e| container::XmpPacket {
+                source: "TIFF:0x02BC".into(),
+                bytes: Some(e.raw.clone()),
+                extended: None,
+                problems: Vec::new(),
+            })),
+        _ => container::xmp_packet(format, bytes),
+    }
+}
+
+/// The XMP sections and properties a strip preset removes, by group and
+/// top-level name, as `xmp` reads them.
+fn xmp_stripped(preset: Preset, section: &str, name: &str) -> bool {
+    let head = name.split(['/', '[', '-']).next().unwrap_or(name);
+    match preset {
+        Preset::Gps => section == "XMP-exif" && head.starts_with("GPS"),
+        Preset::Serials => matches!(
+            (section, head),
+            ("XMP-aux", "SerialNumber" | "LensSerialNumber" | "OwnerName")
+                | (
+                    "XMP-exifEX",
+                    "BodySerialNumber" | "LensSerialNumber" | "CameraOwnerName"
+                )
+        ),
+        Preset::All => true,
     }
 }
 
@@ -275,9 +302,10 @@ pub fn edit(bytes: &[u8], ops: &[Op]) -> Result<Edited> {
             }
         )
     };
+    let is_xmp = |op: &Op| matches!(op, Op::SetXmp { .. } | Op::DeleteXmp { .. });
     let mut exif_ops: Vec<Op> = ops
         .iter()
-        .filter(|op| **op != Op::Strip(Preset::All) && !is_iptc(op))
+        .filter(|op| **op != Op::Strip(Preset::All) && !is_iptc(op) && !is_xmp(op))
         .cloned()
         .collect();
     // The IPTC block after the edit: `None` for no IPTC edit, `Some(None)`
@@ -298,14 +326,15 @@ pub fn edit(bytes: &[u8], ops: &[Op]) -> Result<Edited> {
                     .map(|items| iptc::Change::Set(*tag, items))
                     .ok_or_else(|| Error::InvalidEdit("an IPTC value is text".into())),
                 Op::Delete { tag, .. } => Ok(iptc::Change::Delete(*tag)),
-                Op::Strip(_) => unreachable!("filtered"),
+                _ => unreachable!("only IPTC ops"),
             })
             .collect::<Result<_>>()?;
         let block = iptc::rewrite(old.as_deref(), &changes)?;
         Some((!block.is_empty()).then_some(block))
     };
-    // A TIFF keeps its IPTC in an IFD0 tag: the IPTC edit is an EXIF edit
-    // of that tag, and verified as one.
+    let new_xmp = xmp_edit(bytes, &before, ops, strip_all)?;
+    // A TIFF keeps its IPTC and XMP in IFD0 tags: their edits are EXIF
+    // edits of those tags, and verified as such.
     let mut verified_ops = ops.to_vec();
     if before.format == Format::Tiff {
         if let Some(block) = &new_iptc {
@@ -315,10 +344,35 @@ pub fn edit(bytes: &[u8], ops: &[Op]) -> Result<Edited> {
                 verified_ops.push(op);
             }
         }
+        if let Some(packet) = &new_xmp {
+            let stored = before
+                .sections
+                .iter()
+                .filter(|s| s.ifd == IfdKind::Ifd0)
+                .flat_map(|s| &s.entries)
+                .find(|e| e.tag == TIFF_XMP);
+            let value = match stored.map(|e| e.type_code) {
+                Some(7) => Value::Undefined(packet.clone()),
+                // BYTE, as the TIFF specification and ExifTool have it.
+                _ => Value::Byte(packet.clone()),
+            };
+            let op = Op::Set {
+                ifd: IfdKind::Ifd0,
+                tag: TIFF_XMP,
+                value,
+            };
+            exif_ops.push(op.clone());
+            verified_ops.push(op);
+        }
     }
     let existing = container::parse(before.format, bytes)?
         .exif
         .map(|b| b.bytes.to_vec());
+    // A file without EXIF gains a block only for something to put in it:
+    // removing from nothing (`strip gps` there) leaves it without one.
+    if existing.is_none() && !exif_ops.iter().any(|op| matches!(op, Op::Set { .. })) {
+        exif_ops.clear();
+    }
     let change = if before.format == Format::Tiff {
         // Everything happens in the block, strip all first, as it comes
         // first in the other formats (their sets go into a new block).
@@ -346,8 +400,20 @@ pub fn edit(bytes: &[u8], ops: &[Op]) -> Result<Edited> {
             out = container::jpeg_with_iptc(&out, block.as_deref())?;
         }
     }
+    if before.format != Format::Tiff {
+        if let Some(packet) = &new_xmp {
+            out = container::with_xmp(before.format, &out, packet)?;
+        }
+    }
     let after = read(&out)?;
-    verify(bytes, &before, &out, &after, &verified_ops)?;
+    verify(
+        bytes,
+        &before,
+        &out,
+        &after,
+        &verified_ops,
+        new_xmp.is_some(),
+    )?;
     let mut notes = Vec::new();
     let names_camera = ops.iter().any(|op| {
         matches!(
@@ -402,6 +468,10 @@ fn check_ops(doc: &MetadataDoc, ops: &[Op]) -> Result<()> {
     for op in ops {
         let (ifd, tag) = match op {
             Op::Set { ifd, tag, .. } | Op::Delete { ifd, tag } => (*ifd, *tag),
+            Op::SetXmp { section, path, .. } | Op::DeleteXmp { section, path } => {
+                check_xmp_op(doc, op, section, path)?;
+                continue;
+            }
             Op::Strip(_) => continue,
         };
         let r = TagRef { ifd, tag };
@@ -423,7 +493,7 @@ fn check_ops(doc: &MetadataDoc, ops: &[Op]) -> Result<()> {
                 if tag == TIFF_IPTC {
                     "edit its datasets instead, as in IPTC:Keywords"
                 } else {
-                    "XMP is read only for now"
+                    "edit its properties instead, as in XMP-dc:title"
                 }
             )));
         }
@@ -455,6 +525,131 @@ fn check_ops(doc: &MetadataDoc, ops: &[Op]) -> Result<()> {
                     r.label()
                 )));
             }
+        }
+    }
+    Ok(())
+}
+
+/// The packet after the XMP ops (and the strips that reach into XMP), or
+/// `None` when the edit leaves the XMP alone. Extended XMP is not written:
+/// an edit that would have to change it is refused.
+fn xmp_edit(
+    bytes: &[u8],
+    doc: &MetadataDoc,
+    ops: &[Op],
+    strip_all: bool,
+) -> Result<Option<Vec<u8>>> {
+    let packet = if strip_all {
+        None
+    } else {
+        xmp_location(doc.format, bytes, &doc.sections)?
+    };
+    let main = packet.as_ref().and_then(|p| p.bytes.clone());
+    let extended = packet.as_ref().and_then(|p| p.extended.clone());
+    let in_extension = |section: &str, name: &str| -> bool {
+        extended.as_deref().is_some_and(|x| {
+            xmp::sections(x, "")
+                .iter()
+                .filter(|s| s.name == section)
+                .flat_map(|s| &s.entries)
+                .any(|e| e.name.split(['/', '[', '-']).next() == name.split(['/', '[', '-']).next())
+        })
+    };
+    let mut changes = Vec::new();
+    for op in ops {
+        match op {
+            Op::SetXmp {
+                section,
+                path,
+                items,
+            } => {
+                if in_extension(section, path) {
+                    return Err(Error::InvalidEdit(format!(
+                        "{section}:{path} is in the Extended XMP, which silverfish does not write"
+                    )));
+                }
+                changes.push(xmp::Change::Set {
+                    section: section.clone(),
+                    path: path.clone(),
+                    items: items.clone(),
+                });
+            }
+            Op::DeleteXmp { section, path } => {
+                if in_extension(section, path) {
+                    return Err(Error::InvalidEdit(format!(
+                        "{section}:{path} is in the Extended XMP, which silverfish does not write"
+                    )));
+                }
+                changes.push(xmp::Change::Delete {
+                    section: section.clone(),
+                    path: path.clone(),
+                });
+            }
+            Op::Strip(preset @ (Preset::Gps | Preset::Serials)) => {
+                let gps = *preset == Preset::Gps;
+                if let Some(x) = &extended {
+                    let held = xmp::stripped_by(x, gps);
+                    if !held.is_empty() {
+                        let names: Vec<String> =
+                            held.iter().map(|(s, n)| format!("{s}:{n}")).collect();
+                        return Err(Error::InvalidEdit(format!(
+                            "the Extended XMP holds {}, which silverfish does not write; strip all removes it",
+                            names.join(", ")
+                        )));
+                    }
+                }
+                if main
+                    .as_deref()
+                    .is_some_and(|m| !xmp::stripped_by(m, gps).is_empty())
+                {
+                    changes.push(if gps {
+                        xmp::Change::StripGps
+                    } else {
+                        xmp::Change::StripSerials
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    if changes.is_empty() {
+        return Ok(None);
+    }
+    xmp::rewrite(main.as_deref(), &changes)
+        .map(Some)
+        .map_err(|why| Error::InvalidEdit(format!("XMP: {why}")))
+}
+
+/// Refuse XMP ops that cannot be done: on XMP that does not read, or
+/// removing what the file does not have.
+fn check_xmp_op(doc: &MetadataDoc, op: &Op, section: &str, path: &str) -> Result<()> {
+    if let Some(problem) = doc
+        .sections
+        .iter()
+        .filter(|s| s.ifd == IfdKind::Xmp)
+        .flat_map(|s| &s.problems)
+        .next()
+    {
+        return Err(Error::InvalidEdit(format!(
+            "the XMP has problems, so silverfish will not edit it: {problem}"
+        )));
+    }
+    if let Op::DeleteXmp { .. } = op {
+        let has = doc
+            .sections
+            .iter()
+            .filter(|s| s.ifd == IfdKind::Xmp && s.name == section)
+            .flat_map(|s| &s.entries)
+            .any(|e| {
+                e.name == path
+                    || e.name
+                        .strip_prefix(path)
+                        .is_some_and(|rest| rest.starts_with(['/', '[', '-']))
+            });
+        if !has {
+            return Err(Error::InvalidEdit(format!(
+                "{section}:{path}: the file does not have it"
+            )));
         }
     }
     Ok(())
@@ -508,6 +703,7 @@ fn verify(
     after_bytes: &[u8],
     after: &MetadataDoc,
     ops: &[Op],
+    xmp_edited: bool,
 ) -> Result<()> {
     let fail = |why: String| Err(Error::Verification(why));
     if let Some(problem) = after.problems.first() {
@@ -530,8 +726,8 @@ fn verify(
             }
         )
     });
-    if container::untouched(format, before_bytes, strip_all, iptc_edited)?
-        != container::untouched(format, after_bytes, false, iptc_edited)?
+    if container::untouched(format, before_bytes, strip_all, iptc_edited, xmp_edited)?
+        != container::untouched(format, after_bytes, false, iptc_edited, xmp_edited)?
     {
         return fail("a segment or chunk other than the EXIF changed".into());
     }
@@ -621,7 +817,7 @@ fn verify(
             Op::Strip(Preset::Serials) => expected.retain(|(ifd, tag), _| {
                 !(*ifd == IfdKind::Exif && Preset::SERIAL_TAGS.contains(tag))
             }),
-            Op::Strip(Preset::All) => {}
+            Op::Strip(Preset::All) | Op::SetXmp { .. } | Op::DeleteXmp { .. } => {}
         }
     }
     if iptc_edited {
@@ -694,6 +890,10 @@ fn verify(
         }
     }
 
+    if xmp_edited {
+        verify_xmp(before_bytes, before, after_bytes, after, ops, strip_all)?;
+    }
+
     // A TIFF file is its own EXIF block: its image data must be where it
     // was, byte for byte, and nothing the IFDs do not account for (image
     // data, IFDs silverfish does not follow) may change at all.
@@ -719,6 +919,139 @@ fn verify(
             (0..before_bytes.len()).find(|&i| !known[i] && before_bytes[i] != after_bytes[i])
         {
             return fail(format!("byte {at}, outside what silverfish edits, changed"));
+        }
+    }
+    Ok(())
+}
+
+/// An XMP edit, verified: every XMP entry is what the ops say (untouched
+/// ones as they read before, set ones holding what was asked, removed and
+/// stripped ones gone, nothing else new), and every top-level property the
+/// ops do not name is, in the packet, byte for byte what it was.
+fn verify_xmp(
+    before_bytes: &[u8],
+    before: &MetadataDoc,
+    after_bytes: &[u8],
+    after: &MetadataDoc,
+    ops: &[Op],
+    strip_all: bool,
+) -> Result<()> {
+    let fail = |why: String| Err(Error::Verification(why));
+    let entries = |doc: &MetadataDoc| -> Vec<(String, Entry)> {
+        doc.sections
+            .iter()
+            .filter(|s| s.ifd == IfdKind::Xmp)
+            .flat_map(|s| s.entries.iter().map(move |e| (s.name.clone(), e.clone())))
+            .collect()
+    };
+    let under = |name: &str, path: &str| {
+        name == path
+            || name
+                .strip_prefix(path)
+                .is_some_and(|r| r.starts_with(['/', '[', '-']))
+    };
+    // (group, path, the entry as it was if untouched, the items if set).
+    type Expect = (String, String, Option<Entry>, Option<Vec<String>>);
+    let mut expected: Vec<Expect> = if strip_all {
+        Vec::new()
+    } else {
+        entries(before)
+            .into_iter()
+            .map(|(s, e)| (s, e.name.clone(), Some(e), None))
+            .collect()
+    };
+    // Top-level properties the ops name: their bytes may change.
+    let mut named: Vec<(String, String)> = Vec::new();
+    for op in ops {
+        match op {
+            Op::SetXmp {
+                section,
+                path,
+                items,
+            } => {
+                expected.retain(|(s, n, _, _)| !(s == section && n == path));
+                expected.push((section.clone(), path.clone(), None, Some(items.clone())));
+                let head = path.split(['/', '[', '-']).next().unwrap_or(path);
+                named.push((section.clone(), head.to_string()));
+            }
+            Op::DeleteXmp { section, path } => {
+                expected.retain(|(s, n, _, _)| !(s == section && under(n, path)));
+                named.push((section.clone(), path.clone()));
+            }
+            Op::Strip(preset @ (Preset::Gps | Preset::Serials)) => {
+                expected.retain(|(s, n, _, _)| !xmp_stripped(*preset, s, n));
+            }
+            _ => {}
+        }
+    }
+    // A new packet's `rdf:about` is empty and reads as nothing.
+    let got = entries(after);
+    if got.len() != expected.len() {
+        let names = |v: &[(String, String)]| {
+            v.iter()
+                .map(|(s, n)| format!("{s}:{n}"))
+                .collect::<Vec<_>>()
+        };
+        let was: Vec<(String, String)> = expected
+            .iter()
+            .map(|(s, n, _, _)| (s.clone(), n.clone()))
+            .collect();
+        let is: Vec<(String, String)> = got
+            .iter()
+            .map(|(s, e)| (s.clone(), e.name.clone()))
+            .collect();
+        return fail(format!(
+            "{} XMP values after the edit, {} expected (expected {:?}, got {:?})",
+            got.len(),
+            expected.len(),
+            names(&was),
+            names(&is)
+        ));
+    }
+    for (section, entry) in &got {
+        let label = format!("{section}:{}", entry.name);
+        match expected
+            .iter()
+            .find(|(s, n, _, _)| s == section && *n == entry.name)
+        {
+            None => return fail(format!("{label} appeared")),
+            Some((_, _, Some(old), _)) => {
+                if old.value != entry.value || old.type_name != entry.type_name {
+                    return fail(format!("{label} changed"));
+                }
+            }
+            Some((_, _, None, Some(items))) => {
+                if entry.value != Value::Ascii(items.clone()) {
+                    return fail(format!("{label} holds {:?}, not {items:?}", entry.value));
+                }
+            }
+            Some(_) => unreachable!("an expectation is an old entry or new items"),
+        }
+    }
+    // Byte for byte: every top-level property no op names, in the main
+    // packet.
+    let main = |bytes: &[u8], doc: &MetadataDoc| -> Result<Vec<u8>> {
+        Ok(xmp_location(doc.format, bytes, &doc.sections)?
+            .and_then(|p| p.bytes)
+            .unwrap_or_default())
+    };
+    if !strip_all {
+        let (old, new) = (
+            xmp::property_sources(&main(before_bytes, before)?),
+            xmp::property_sources(&main(after_bytes, after)?),
+        );
+        for (section, name, bytes) in &old {
+            let touched = named.iter().any(|(s, n)| s == section && n == name)
+                || ops.iter().any(|op| matches!(op, Op::Strip(p @ (Preset::Gps | Preset::Serials)) if xmp_stripped(*p, section, name)));
+            if touched {
+                continue;
+            }
+            if !new
+                .iter()
+                .any(|(s, n, b)| s == section && n == name && b == bytes)
+            {
+                return fail(format!("{section}:{name} is not byte for byte what it was"));
+            }
         }
     }
     Ok(())

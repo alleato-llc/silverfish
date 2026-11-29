@@ -1,0 +1,22 @@
+[package]
+name = "silverfish-oracle"
+description = "Test-only: silverfish's XMP checked against Adobe's XMP Toolkit. Outside the workspace: it needs a C++ build."
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# Its own workspace, so `cargo test --workspace` at the root never builds it.
+[workspace]
+
+[dependencies]
+silverfish-core = { path = "../silverfish-core" }
+silverfish-fixtures = { path = "../silverfish-fixtures" }
+# Adobe's C++ XMP Toolkit, built from source by its build script.
+xmp_toolkit = "1"
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[dev-dependencies]
+tempfile = "3"

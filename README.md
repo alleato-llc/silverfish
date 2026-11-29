@@ -9,10 +9,9 @@ line, a terminal UI and a desktop window, sharing one engine.
 their container, segment by segment, their EXIF, every value typed (with a
 Canon MakerNote's lens, serial numbers, firmware, owner and camera settings
 read out too), their IPTC, and their XMP, namespace by namespace.
-All four can be edited: set, remove and strip EXIF, and set and remove IPTC
-in JPEG and TIFF files, with the original kept as a `.bak` the first time.
-XMP is read only for now; writing it comes next. [PLAN.md](PLAN.md) has the
-design and the build order.
+All four can be edited: set, remove and strip EXIF and XMP, and IPTC in
+JPEG and TIFF files, with the original kept as a `.bak` the first time.
+[PLAN.md](PLAN.md) has the design and the build order.
 
 ## Building
 
@@ -30,6 +29,7 @@ silverfish get photo.jpg Exif:DateTimeOriginal      # one value
 silverfish set photo.jpg Artist="Ana Ruiz" Exif:DateTimeOriginal="2020:02:20 20:20:20"
 silverfish rm photo.jpg Exif:LensSerialNumber
 silverfish set photo.jpg IPTC:Keywords="dusk, boats" IPTC:City="Genève"
+silverfish set photo.jpg XMP-dc:title="Evening" XMP-dc:subject="lake, boats"
 silverfish get photo.jpg XMP-dc:title               # XMP: by namespace and path
 silverfish strip photo.jpg gps                      # also: serials, all
 silverfish strip photo.jpg gps --dry-run            # what would change; nothing written
@@ -107,6 +107,14 @@ crafted value cannot drive your terminal.
   rather than change what its text means. Lengths are the IIM
   specification's. A JPEG's other Photoshop resources are kept byte for
   byte, and Photoshop's IPTC digest is updated when it was current.
+- **XMP is edited in place.** A set value replaces only the old one's bytes,
+  a removed property's bytes go, and a new one is added at the end of its
+  description; every other property is byte for byte what it was, and the
+  packet's padding absorbs the change in length where it can. Arrays,
+  language defaults and the fields of a structure can be set; Extended XMP
+  is read but not written. A PNG's packet is written uncompressed, as the
+  XMP specification asks. `strip gps` and `strip serials` remove the XMP
+  copies too (`exif:GPS*`, `aux:SerialNumber` and the like).
 - **XMP is read as ExifTool groups it** (`XMP-dc`, `XMP-iptcCore`), arrays,
   language alternatives and structures included (`History[2]/action`), and
   a JPEG's Extended XMP with it. A packet that is not XMP is reported on its
@@ -119,6 +127,16 @@ crafted value cannot drive your terminal.
 Results go to stdout and errors to stderr, as one line starting
 `silverfish: `. The exit status is 0 on success, 1 on failure and 2 for a
 command-line mistake.
+
+## Checking XMP against Adobe's toolkit
+
+`crates/silverfish-oracle` compares silverfish's XMP, read and written,
+with Adobe's XMP Toolkit. It builds the toolkit from source, so it needs a
+C++ compiler, and stays outside the workspace:
+
+```sh
+cd crates/silverfish-oracle && cargo test
+```
 
 ## License
 

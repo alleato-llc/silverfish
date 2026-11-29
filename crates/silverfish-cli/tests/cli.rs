@@ -335,7 +335,7 @@ fn canon_values_are_shown_got_and_never_set() {
 }
 
 #[test]
-fn iptc_is_set_got_and_removed_and_xmp_is_got() {
+fn iptc_and_xmp_are_set_got_and_removed() {
     use silverfish_fixtures::xmp::{with_xmp, PACKET};
     let dir = workdir();
     let d = dir.path();
@@ -376,10 +376,29 @@ fn iptc_is_set_got_and_removed_and_xmp_is_got() {
         )),
         "Basel\n"
     );
-    let out = run_in(d, &["set", "xmp.webp", "XMP-dc:title=Night"]);
+    let out = ok(&run_in(
+        d,
+        &[
+            "set",
+            "xmp.webp",
+            "XMP-dc:title=Night",
+            "XMP-dc:subject=a, b",
+        ],
+    ));
+    assert!(out.contains("~ XMP-dc:title: Evening -> Night"), "{out}");
+    assert_eq!(
+        ok(&run_in(d, &["get", "xmp.webp", "XMP-dc:subject"])),
+        "a, b\n"
+    );
+    let out = ok(&run_in(
+        d,
+        &["rm", "xmp.webp", "XMP-xmpRights:WebStatement"],
+    ));
+    assert!(out.contains("- XMP-xmpRights:WebStatement"), "{out}");
+    let out = run_in(d, &["set", "xmp.webp", "XMP-xmp:Rating=9"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(
-        text(&out.stderr).contains("read only"),
+        text(&out.stderr).contains("-1 to 5"),
         "{}",
         text(&out.stderr)
     );

@@ -45,9 +45,11 @@ changes. `README.md` is the user-facing description.
   writes them all out to look at. It must not depend on
   `silverfish-core`: a fixture made with the engine would agree with its
   bugs.
-- Coming, per `PLAN.md`: `silverfish-tui`, `silverfish-gui` (on
-  `../rime/rime`, inside the workspace), and `silverfish-oracle`, which
-  stays outside the workspace because it links Adobe's C++ XMP toolkit.
+- `crates/silverfish-oracle`: outside the workspace (its own `Cargo.lock`),
+  because it builds Adobe's C++ XMP Toolkit (`xmp_toolkit`). Its tests
+  compare silverfish's XMP reading and writing with the toolkit's.
+- Coming, per `PLAN.md`: `silverfish-tui` and `silverfish-gui` (on
+  `../rime/rime`, inside the workspace).
 
 ## Gate
 
@@ -59,6 +61,12 @@ cargo test --workspace
 
 `.github/workflows/ci.yml` runs exactly this on macOS with toolchain 1.99.1,
 pinned like katydid's; bump it on purpose.
+
+After touching XMP, also run the oracle, which needs a C++ toolchain and is
+outside the workspace: `cd crates/silverfish-oracle && cargo test` (Adobe's
+XMP Toolkit, read and edit). Its tests say where the toolkit departs from
+the packet (empty items, languages, `&#xE8;`-style references), and why
+those are set aside rather than matched.
 
 ## Invariants
 
@@ -100,7 +108,15 @@ pinned like katydid's; bump it on purpose.
   dataset is the tag `record << 8 | dataset`, so its edits are ordinary
   `Op`s and verify checks them like EXIF entries; a TIFF's IPTC edit
   becomes an edit of IFD0's 0x83BB and is verified as one. XMP is named,
-  not numbered: `compare` diffs it by section and path, and nothing edits it.
+  not numbered: its ops are `Op::SetXmp` and `Op::DeleteXmp`, `compare`
+  diffs it by section and path, and a TIFF's XMP edit becomes an edit of
+  IFD0's 0x02BC.
+- **XMP is edited as text, in place** (`xmp::rewrite`): replace a value's
+  bytes, cut a removed property's, insert a new one at the end of its
+  rdf:Description; never re-serialize a packet. Verify checks every
+  untouched top-level property's bytes (`xmp::property_sources`), not just
+  its value. Extended XMP is never written: an edit that would need to
+  change it is refused. `strip gps` and `strip serials` reach XMP's copies.
 - **IPTC is rewritten, EXIF is not.** An IPTC block holds no offsets, so
   `iptc::rewrite` lays it out again, but every untouched dataset keeps its
   bytes and order, the record version comes first, and text stays in the

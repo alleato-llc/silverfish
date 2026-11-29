@@ -52,7 +52,13 @@ What changed in each release of silverfish. The format follows
 - XMP is read from all four formats (a PNG's compressed iTXt and a JPEG's
   Extended XMP included) into sections named as ExifTool groups them, with
   arrays, language alternatives and structures as paths
-  (`XMP-xmpMM:History[2]/action`). `get` reads it and `diff` compares it;
-  it is not written yet.
+  (`XMP-xmpMM:History[2]/action`). `get` reads it and `diff` compares it.
+- XMP is written: `set` and `rm` by group and path (`XMP-dc:title=…`,
+  `XMP-dc:subject="a, b"`, a structure's field), in place, with every
+  untouched property byte for byte as it was. A file without XMP gains a
+  padded packet. Dates are checked, and EXIF's form is written as ISO 8601.
+- `strip gps` and `strip serials` also remove XMP's copies of the location
+  and the serial numbers, which they used to leave.
+- A strip on a file with no EXIF no longer adds an empty EXIF block.
 - Text values end at their first NUL, as readers take them: makers' fixed
   fields no longer show their padding.

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::compare::Change;
 use crate::doc::{Entry, MetadataDoc};
-use crate::edit::{parse_assignment, Op, Preset, TagRef};
+use crate::edit::{parse_assignment, parse_removal, Op, Preset, TagRef};
 use crate::error::{Error, Result};
 use crate::storage::{Disk, Sink, Source};
 
@@ -146,13 +146,7 @@ pub fn edit_with(source: &dyn Source, sink: &dyn Sink, req: &EditRequest) -> Res
         .iter()
         .map(|spec| match spec {
             EditSpec::Set(text) => parse_assignment(&doc, text),
-            EditSpec::Remove(text) => {
-                let r = TagRef::parse(text)?;
-                Ok(Op::Delete {
-                    ifd: r.ifd,
-                    tag: r.tag,
-                })
-            }
+            EditSpec::Remove(text) => parse_removal(&doc, text),
             EditSpec::Strip(preset) => Ok(Op::Strip(*preset)),
         })
         .collect::<Result<Vec<Op>>>()

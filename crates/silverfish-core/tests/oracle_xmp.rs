@@ -325,3 +325,114 @@ fn exiftool_and_silverfish_read_the_same_xmp() {
         found.join("\n")
     );
 }
+
+/// ExifTool's warnings for a file, with `-validate`.
+fn exiftool_warnings(path: &Path) -> Vec<String> {
+    let out = Command::new("exiftool")
+        .args(["-validate", "-warning", "-a", "-s"])
+        .arg(path)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| l.starts_with("Warning"))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn exiftool_reads_every_xmp_edit_without_new_warnings() {
+    use silverfish_core::edit::parse_assignment;
+    use silverfish_core::{edit, Op, Preset};
+    use silverfish_fixtures::xmp::{with_xmp, PACKET};
+    use silverfish_fixtures::{with_exif, Kind, Order};
+    if !exiftool_available() {
+        eprintln!("ExifTool is not installed; skipping");
+        return;
+    }
+    let mut files: Vec<(String, Vec<u8>)> = Kind::ALL
+        .iter()
+        .flat_map(|&k| {
+            [
+                (format!("xmp.{k:?}"), with_xmp(k, PACKET, false)),
+                (format!("none.{k:?}"), with_exif(k, Order::Little)),
+            ]
+        })
+        .collect();
+    if let Some(corpus) = CorpusLoader::from_env() {
+        let corpus = corpus.unwrap_or_else(|e| panic!("the corpus: {e}"));
+        for entry in corpus.entries().iter().filter(|e| e.group != "broken") {
+            files.push((entry.key.replace('/', "-"), corpus.load(entry).unwrap()));
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut found = Vec::new();
+    for (name, bytes) in &files {
+        let doc = read(bytes).unwrap();
+        let mut ops: Vec<Op> = [
+            "XMP-dc:title=Evening on the lake",
+            "XMP-dc:subject=lake, boats",
+            "XMP-xmp:Rating=4",
+            "XMP-photoshop:City=Genève",
+        ]
+        .iter()
+        .map(|a| parse_assignment(&doc, a).unwrap())
+        .collect();
+        ops.push(Op::Strip(Preset::Gps));
+        ops.push(Op::Strip(Preset::Serials));
+        let out = match edit(bytes, &ops) {
+            Ok(out) => out,
+            // A packet continued in Extended XMP can hold what a strip
+            // reaches, which silverfish refuses to touch rather than leave.
+            Err(silverfish_core::Error::InvalidEdit(why)) if why.contains("Extended XMP") => {
+                continue
+            }
+            Err(e) => panic!("{name}: {e}"),
+        };
+        let ext = name.rsplit('.').next().unwrap().to_ascii_lowercase();
+        let ext = match ext.as_str() {
+            "jpeg" => "jpg".to_string(),
+            other => other.to_string(),
+        };
+        let (before, after) = (
+            dir.path().join(format!("before.{ext}")),
+            dir.path().join(format!("after.{ext}")),
+        );
+        std::fs::write(&before, bytes).unwrap();
+        std::fs::write(&after, &out.bytes).unwrap();
+        let old = exiftool_warnings(&before);
+        for w in exiftool_warnings(&after) {
+            if !old.contains(&w) {
+                found.push(format!("{name}: a new warning: {w}"));
+            }
+        }
+        let theirs = exiftool_xmp(&after);
+        let get = |g: &str, p: &str| {
+            theirs
+                .iter()
+                .find(|(tg, tp, _)| tg == g && tp == p)
+                .map(|t| t.2.clone())
+        };
+        for (g, p, want) in [
+            ("XMP-dc", "Title", serde_json::json!("Evening on the lake")),
+            ("XMP-dc", "Subject", serde_json::json!(["lake", "boats"])),
+            ("XMP-xmp", "Rating", serde_json::json!(4)),
+            ("XMP-photoshop", "City", serde_json::json!("Genève")),
+        ] {
+            if get(g, p) != Some(want.clone()) {
+                found.push(format!("{name}: ExifTool reads {g}:{p} as {:?}", get(g, p)));
+            }
+        }
+        if theirs
+            .iter()
+            .any(|(g, p, _)| g == "XMP-exif" && p.starts_with("GPS") && p != "GPSVersionID")
+        {
+            found.push(format!("{name}: GPS is still in the XMP"));
+        }
+    }
+    eprintln!(
+        "{} files' XMP edited and read back by ExifTool",
+        files.len()
+    );
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}

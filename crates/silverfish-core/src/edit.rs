@@ -35,6 +35,73 @@ pub enum Op {
     },
     /// Remove a whole group of metadata.
     Strip(Preset),
+    /// Give the XMP property (or a structure's field) at `path` in the group
+    /// `section` (`XMP-dc`) these values: one, or a list for an array.
+    SetXmp {
+        /// The group, as sections are named: `XMP-dc`.
+        section: String,
+        /// The property, or `Struct/Field`.
+        path: String,
+        /// The value, or an array's items.
+        items: Vec<String>,
+    },
+    /// Remove an XMP property, whatever it holds.
+    DeleteXmp {
+        /// The group, as sections are named: `XMP-dc`.
+        section: String,
+        /// The property.
+        path: String,
+    },
+}
+
+/// `XMP-group:path` split, if `text` names XMP.
+fn xmp_ref(text: &str) -> Option<(&str, &str)> {
+    let (section, path) = text.split_once(':')?;
+    let section = section.trim();
+    section
+        .get(..4)
+        .is_some_and(|p| p.eq_ignore_ascii_case("xmp-"))
+        .then_some((section, path.trim()))
+}
+
+/// The section and path as `doc` spells them, when it has them (names are
+/// matched without regard to case), with the stored entry's type.
+fn xmp_entry<'a>(
+    doc: &'a MetadataDoc,
+    section: &str,
+    path: &str,
+) -> (String, String, Option<&'a str>) {
+    let found = doc
+        .sections
+        .iter()
+        .filter(|s| s.ifd == IfdKind::Xmp && s.name.eq_ignore_ascii_case(section))
+        .flat_map(|s| s.entries.iter().map(move |e| (s, e)))
+        .find(|(_, e)| e.name.eq_ignore_ascii_case(path));
+    match found {
+        Some((s, e)) => (s.name.clone(), e.name.clone(), Some(e.type_name)),
+        None => {
+            // A group silverfish knows, spelled its way.
+            let section = doc
+                .sections
+                .iter()
+                .find(|s| s.ifd == IfdKind::Xmp && s.name.eq_ignore_ascii_case(section))
+                .map_or_else(|| section.to_string(), |s| s.name.clone());
+            (section, path.to_string(), None)
+        }
+    }
+}
+
+/// A tag to remove, as a person names it, turned into an [`Op`].
+pub fn parse_removal(doc: &MetadataDoc, text: &str) -> Result<Op> {
+    if let Some((section, path)) = xmp_ref(text) {
+        let (section, path, _) = xmp_entry(doc, section, path);
+        return Ok(Op::DeleteXmp { section, path });
+    }
+    let r = TagRef::parse(text)?;
+    Ok(Op::Delete {
+        ifd: r.ifd,
+        tag: r.tag,
+    })
 }
 
 /// What `strip` removes.
@@ -105,9 +172,9 @@ impl TagRef {
             )));
         }
         if section.is_some_and(|s| s.to_ascii_lowercase().starts_with("xmp")) {
-            return Err(bad(
-                "XMP is read only for now: silverfish shows it but does not write it yet".into(),
-            ));
+            return Err(bad(format!(
+                "{text:?}: name XMP by its group and path, as in XMP-dc:title"
+            )));
         }
         let ifd = section
             .map(|s| {
@@ -198,6 +265,16 @@ pub fn parse_assignment(doc: &MetadataDoc, text: &str) -> Result<Op> {
     let (tag, value) = text
         .split_once('=')
         .ok_or_else(|| Error::InvalidEdit(format!("{text:?} is not TAG=VALUE")))?;
+    if let Some((section, path)) = xmp_ref(tag) {
+        let (section, path, stored) = xmp_entry(doc, section, path);
+        let items =
+            crate::xmp::parse_value(&section, &path, value, stored).map_err(Error::InvalidEdit)?;
+        return Ok(Op::SetXmp {
+            section,
+            path,
+            items,
+        });
+    }
     let tag = TagRef::parse(tag)?;
     let stored = doc
         .sections

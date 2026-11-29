@@ -325,7 +325,22 @@ Each step has an exit criterion; the next starts only when it holds.
    is read too (chunks reassembled, MD5 checked against the GUID); IPTC's
    CodedCharacterSet is text to ExifTool, not binary.
 8. **Oracle, then XMP write.** Exit: edits agree with xmp_toolkit, and
-   untouched properties are byte-identical.
+   untouched properties are byte-identical. **Done.** `silverfish-oracle`
+   (outside the workspace, Adobe's toolkit built from source) agrees with
+   silverfish on 819 XMP values across the corpus and fixtures, and reads
+   every silverfish edit of 26 files (new packets in all four formats
+   included) as asked, with every other property as it was. The writer
+   edits the packet text in place rather than re-serializing it, and verify
+   checks each untouched property's bytes. ExifTool reads every XMP edit
+   of 32 files with no new warnings. Found on the way: the toolkit departs
+   from the packet in three ways (it drops empty items, gives every
+   language the default's text, and reads `&#xE8;` as a space), set aside
+   in the oracle with the reasons; XMPFiles' smart handlers reconcile EXIF
+   into the XMP they return, so the oracle scans for the packet instead;
+   ExifTool writes PNG and WebP packets with `end="r"`, which asks only
+   that they not be edited in place, so silverfish rewrites them; `strip
+   gps` and `strip serials` left XMP's copies, and a strip on a file with
+   no EXIF added an empty block. Both fixed.
 9. **TUI** with the edit modal and a backup toggle.
 10. **GUI** on rime, with the backup setting in its settings pane.
 11. **Release 0.1.0:** a corpus run on Javier's machine, README,
