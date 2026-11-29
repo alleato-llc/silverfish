@@ -5,11 +5,11 @@ TIFF files: EXIF, GPS, IPTC and XMP, edited without re-encoding a single
 pixel, and anything it does not understand kept exactly as it was. A command
 line, a terminal UI and a desktop window, sharing one engine.
 
-**Status: early.** `silverfish show` lists what a file is made of (its
-segments or chunks, and which of them carry Exif, XMP, ICC, IPTC or text)
-and reads its EXIF: the TIFF, Exif, GPS, Interoperability and thumbnail
-tags, each value typed. Editing comes next; [PLAN.md](PLAN.md) has the
-design and the build order.
+**Status: early.** `silverfish show` reads JPEG, PNG, WebP and TIFF files:
+their container, segment by segment, and their EXIF, every value typed.
+JPEG files can be edited: set, remove and strip EXIF, with the original kept
+as a `.bak` the first time. PNG, WebP and TIFF editing, IPTC and XMP come
+next; [PLAN.md](PLAN.md) has the design and the build order.
 
 ## Building
 
@@ -21,8 +21,16 @@ cargo test --workspace
 ## Using it
 
 ```sh
-silverfish show photo.jpg          # the file's container, item by item
-silverfish show photo.jpg --json   # the same, as one JSON object
+silverfish show photo.jpg                           # everything the file holds
+silverfish show photo.jpg --json                    # the same, as one JSON object
+silverfish get photo.jpg Exif:DateTimeOriginal      # one value
+silverfish set photo.jpg Artist="Ana Ruiz" Exif:DateTimeOriginal="2020:02:20 20:20:20"
+silverfish rm photo.jpg Exif:LensSerialNumber
+silverfish strip photo.jpg gps                      # also: serials, all
+silverfish strip photo.jpg gps --dry-run            # what would change; nothing written
+silverfish diff photo.jpg.bak photo.jpg             # how two files' metadata differ
+silverfish restore photo.jpg                        # undo every change since the first save
+silverfish config backup off                        # stop keeping .bak files
 ```
 
 ```
@@ -57,6 +65,27 @@ A chunk silverfish does not know is listed and left alone; a damaged EXIF
 block is read as far as it goes, with what could not be read listed after
 it. Text from the file is shown with control characters escaped, so a
 crafted value cannot drive your terminal.
+
+## Editing safely
+
+- **The original is kept.** The first save of a file keeps the original as
+  `photo.jpg.bak`; later saves leave that `.bak` alone, so `silverfish
+  restore` always goes back to the file as it was before silverfish touched
+  it. `config backup off` (or `--no-backup` for one run) turns this off;
+  `--out PATH` writes a copy and leaves the file alone.
+- **Nothing already in the EXIF moves.** A new value that fits replaces the
+  old one where it was; one that does not is added at the end of the block.
+  MakerNotes, which hold offsets of their own, keep working without
+  silverfish having to understand them.
+- **Every save is checked first.** The edited file is read back before
+  anything is written: only the tags you named may differ, every other
+  segment (the image itself included) must be byte for byte the same, and
+  the MakerNote and thumbnail must be untouched.
+- **Removed means removed.** `strip gps` zeroes the location's bytes; it does
+  not just unlink them.
+- Tools decode a MakerNote by Make and Model, so changing those can make its
+  values unreadable even though its bytes are kept; silverfish says so when
+  it happens.
 
 Results go to stdout and errors to stderr, as one line starting
 `silverfish: `. The exit status is 0 on success, 1 on failure and 2 for a

@@ -379,3 +379,103 @@ fn exiftool_and_silverfish_read_the_same_exif() {
         found.join("\n")
     );
 }
+
+/// ExifTool's tags for a file, by `group:name`, values as numbers (`-n`).
+fn exiftool_all(path: &Path) -> serde_json::Map<String, Json> {
+    let out = Command::new("exiftool")
+        .args(["-j", "-G1", "-a", "-u", "-n"])
+        .arg(path)
+        .output()
+        .unwrap();
+    let json: Json = serde_json::from_slice(&out.stdout).unwrap();
+    json[0].as_object().unwrap().clone()
+}
+
+/// The MakerNote groups ExifTool decodes for the makers in the corpus.
+const MAKERNOTE_GROUPS: [&str; 10] = [
+    "Canon",
+    "CanonCustom",
+    "Sony",
+    "Nikon",
+    "NikonSettings",
+    "Google",
+    "Samsung",
+    "FujiFilm",
+    "Olympus",
+    "Panasonic",
+];
+
+#[test]
+fn exiftool_reads_every_edit_without_new_warnings_or_a_changed_makernote() {
+    use silverfish_core::edit::parse_assignment;
+    use silverfish_core::{edit, Op, Preset};
+    if !exiftool_available() {
+        eprintln!("ExifTool is not installed; skipping");
+        return;
+    }
+    let Some(corpus) = CorpusLoader::from_env() else {
+        eprintln!("no corpus; skipping");
+        return;
+    };
+    let corpus = corpus.unwrap_or_else(|e| panic!("the corpus: {e}"));
+    let dir = tempfile::tempdir().unwrap();
+    let mut found = Vec::new();
+    let mut edited = 0;
+    for entry in corpus
+        .entries()
+        .iter()
+        .filter(|e| e.group != "broken" && e.key.ends_with(".jpg"))
+    {
+        let bytes = corpus.load(entry).unwrap();
+        let doc = read(&bytes).unwrap();
+        // Make and Model are left alone: tools decode a MakerNote by them.
+        let mut ops = vec![
+            parse_assignment(
+                &doc,
+                "Artist=Ana Ruiz, with a name long enough to be appended",
+            )
+            .unwrap(),
+            Op::Strip(Preset::Gps),
+            Op::Strip(Preset::Serials),
+        ];
+        if doc.entry("Exif", "DateTimeOriginal").is_some() {
+            ops.push(parse_assignment(&doc, "Exif:DateTimeOriginal=2020:02:20 20:20:20").unwrap());
+        }
+        let out = edit(&bytes, &ops).unwrap_or_else(|e| panic!("{}: {e}", entry.key));
+        let (before, after) = (dir.path().join("before.jpg"), dir.path().join("after.jpg"));
+        std::fs::write(&before, &bytes).unwrap();
+        std::fs::write(&after, &out.bytes).unwrap();
+        let (a, b) = (exiftool_all(&before), exiftool_all(&after));
+        let key = &entry.key;
+
+        let warnings = |m: &serde_json::Map<String, Json>| -> Vec<String> {
+            m.iter()
+                .filter(|(k, _)| k.ends_with(":Warning"))
+                .map(|(_, v)| v.to_string())
+                .collect()
+        };
+        for w in warnings(&b) {
+            if !warnings(&a).contains(&w) {
+                found.push(format!("{key}: a new ExifTool warning: {w}"));
+            }
+        }
+        if b.get("IFD0:Artist").and_then(Json::as_str)
+            != Some("Ana Ruiz, with a name long enough to be appended")
+        {
+            found.push(format!("{key}: ExifTool does not read the new Artist"));
+        }
+        if b.keys().any(|k| k.starts_with("GPS:")) {
+            found.push(format!("{key}: GPS is still there"));
+        }
+        for (k, v) in &a {
+            let group = k.split(':').next().unwrap_or("");
+            if MAKERNOTE_GROUPS.contains(&group) && b.get(k) != Some(v) {
+                found.push(format!("{key}: MakerNote {k} was {v}, is {:?}", b.get(k)));
+            }
+        }
+        edited += 1;
+    }
+    eprintln!("{edited} corpus JPEGs edited and read back by ExifTool");
+    assert!(edited > 0, "the corpus has no JPEGs");
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}

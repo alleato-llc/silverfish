@@ -19,3 +19,12 @@ What changed in each release of silverfish. The format follows
   read is listed.
 - Text from a file is shown with control characters and bidirectional
   overrides escaped.
+- JPEG editing: `set TAG=VALUE`, `rm TAG`, and `strip gps|serials|all`, each
+  with `--dry-run` and `--out PATH`. Values are checked on the way in (EXIF
+  dates, number ranges, no control characters). Nothing already in the EXIF
+  block moves, and every save is verified before it is written.
+- The first save keeps the original as `<name>.bak`; `restore` puts it back.
+  The `backup` setting (`config backup on|off`, or `--backup` /
+  `--no-backup` for one run) turns this off.
+- `get FILE TAG` prints one value; `diff A B` shows how two files' metadata
+  differ.

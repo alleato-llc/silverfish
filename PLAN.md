@@ -260,14 +260,20 @@ Each step has an exit criterion; the next starts only when it holds.
 3. **Edit ops, saving and CLI:** `get`, `set`, `rm`, `strip`, `diff`,
    `--dry-run`, the `.bak` save, `restore` and the `backup` setting. Exit:
    every edit passes the verify step, ExifTool reads the output without
-   warnings, and the `.bak` matches the original byte for byte.
+   warnings, and the `.bak` matches the original byte for byte. **Done,
+   JPEG only** (PNG, WebP and TIFF writing are steps 5 and 6). The writer
+   never moves existing data: values are overwritten in place or appended,
+   IFDs rewritten in place or appended, so MakerNote offsets stay valid
+   without decoding them. On every corpus JPEG, ExifTool reads the edits
+   with no new warnings and every MakerNote value unchanged. Found on the
+   way: tools decode a MakerNote by Make and Model, so editing those is
+   allowed but reported.
 4. **Canon MakerNotes** behind the `MakerNote` trait. Exit: an edit that
    moves the EXIF block keeps every Canon MakerNote value readable by
-   ExifTool, on the corpus's Canon files. The Commons corpus has only one
-   Canon MakerNote (EOS 7D Mark II); Commons uploads usually pass through
-   software that drops them. Javier's EOS R and R5 Mark II files will add
-   more. Those bodies' raw files are CR3, an ISOBMFF format silverfish does
-   not read in v1, so their in-camera JPEGs are what step 4 needs.
+   ExifTool, on the corpus's Canon files. The corpus has one Canon
+   MakerNote (EOS 7D Mark II; Commons uploads usually pass through software
+   that drops them), and step 4 works from it: more Canon bodies were
+   considered and set aside.
 5. **PNG and WebP** through img-parts (eXIf, iTXt XMP; WebP `EXIF` and
    `XMP ` chunks, VP8X flags). Exit: the round-trip and verify tests pass for
    both.

@@ -9,6 +9,8 @@ license.workspace = true
 # Container layer for JPEG, PNG and WebP (segments and chunks). TIFF files
 # are read by our own IFD layer instead.
 img-parts = "0.4"
+# Random names for the temporary files behind atomic writes.
+rand = "0.8"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 
@@ -21,3 +23,5 @@ kamadak-exif = "0.6"
 # Reading ExifTool's JSON in the oracle comparison.
 serde_json = "1"
 tempfile = "3"
+# Decoding the pixels, to prove an edit left the image alone.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff"] }

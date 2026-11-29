@@ -154,3 +154,137 @@ fn show_json_carries_typed_values_and_their_offsets() {
     // A file with nothing wrong has no `problems` key at all.
     assert!(json.get("problems").is_none());
 }
+
+// --- editing ------------------------------------------------------------------
+
+/// Run with the settings kept in `dir`, never the user's own.
+fn run_in(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_silverfish"))
+        .current_dir(dir)
+        .env("SILVERFISH_SETTINGS", dir.join("settings"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn ok(out: &Output) -> String {
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    text(&out.stdout)
+}
+
+#[test]
+fn set_get_and_restore_by_running_the_binary() {
+    let dir = workdir();
+    let d = dir.path();
+    let original = std::fs::read(d.join("photo.jpg")).unwrap();
+
+    let out = ok(&run_in(
+        d,
+        &[
+            "set",
+            "photo.jpg",
+            "Artist=Ana Ruiz",
+            "Exif:DateTimeOriginal=2020:02:20 20:20:20",
+        ],
+    ));
+    assert!(out.contains("+ TIFF:Artist = Ana Ruiz"), "{out}");
+    assert!(out.contains("kept as photo.jpg.bak"), "{out}");
+    assert_eq!(std::fs::read(d.join("photo.jpg.bak")).unwrap(), original);
+    assert_eq!(
+        ok(&run_in(d, &["get", "photo.jpg", "Artist"])),
+        "Ana Ruiz\n"
+    );
+    // The image is still a JPEG an independent decoder reads, pixels intact.
+    assert_eq!(
+        image::open(d.join("photo.jpg")).unwrap().to_rgb8(),
+        image::load_from_memory(&original).unwrap().to_rgb8()
+    );
+
+    let out = ok(&run_in(d, &["set", "photo.jpg", "Artist=Someone Else"]));
+    assert!(out.contains("still holds the original"), "{out}");
+
+    let out = ok(&run_in(d, &["diff", "photo.jpg.bak", "photo.jpg"]));
+    assert!(out.starts_with("2 differences"), "{out}");
+
+    let out = ok(&run_in(d, &["restore", "photo.jpg"]));
+    assert!(out.starts_with("Restored photo.jpg"), "{out}");
+    assert_eq!(std::fs::read(d.join("photo.jpg")).unwrap(), original);
+    assert!(!d.join("photo.jpg.bak").exists());
+}
+
+#[test]
+fn the_backup_setting_and_its_flags() {
+    let dir = workdir();
+    let d = dir.path();
+    assert_eq!(ok(&run_in(d, &["config", "backup"])), "on\n");
+    ok(&run_in(d, &["config", "backup", "off"]));
+    assert_eq!(ok(&run_in(d, &["config", "backup"])), "off\n");
+
+    let out = ok(&run_in(d, &["strip", "photo.jpg", "gps"]));
+    assert!(out.contains("backups are off"), "{out}");
+    assert!(!d.join("photo.jpg.bak").exists());
+
+    // A flag overrides the setting for one run.
+    ok(&run_in(d, &["set", "photo.jpg", "Artist=A", "--backup"]));
+    assert!(d.join("photo.jpg.bak").exists());
+    let out = run_in(
+        d,
+        &["set", "photo.jpg", "Artist=B", "--backup", "--no-backup"],
+    );
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn a_dry_run_and_out_leave_the_file_alone() {
+    let dir = workdir();
+    let d = dir.path();
+    let original = std::fs::read(d.join("photo.jpg")).unwrap();
+    let out = ok(&run_in(d, &["strip", "photo.jpg", "gps", "--dry-run"]));
+    assert!(out.contains("Dry run: 5 changes"), "{out}");
+    let out = ok(&run_in(
+        d,
+        &["rm", "photo.jpg", "Exif:FNumber", "--out", "copy.jpg"],
+    ));
+    assert!(
+        out.contains("Saved 1 change to copy.jpg; photo.jpg is unchanged"),
+        "{out}"
+    );
+    assert_eq!(std::fs::read(d.join("photo.jpg")).unwrap(), original);
+    assert!(!d.join("photo.jpg.bak").exists());
+}
+
+#[test]
+fn edits_that_cannot_be_made_say_why_and_change_nothing() {
+    let dir = workdir();
+    let d = dir.path();
+    let original = std::fs::read(d.join("photo.jpg")).unwrap();
+    for (args, needle) in [
+        (
+            &["set", "photo.jpg", "Exif:DateTimeOriginal=soon"][..],
+            "YYYY:MM:DD",
+        ),
+        (
+            &["rm", "photo.jpg", "Exif:LensModel"][..],
+            "does not have it",
+        ),
+        (&["set", "photo.png", "Artist=x"][..], "only JPEG"),
+        (&["restore", "photo.jpg"][..], "no backup"),
+        (&["config", "colour", "on"][..], "not a setting"),
+    ] {
+        let out = run_in(d, args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        let err = text(&out.stderr);
+        assert!(
+            err.starts_with("silverfish: ") && err.contains(needle),
+            "{args:?}: {err}"
+        );
+    }
+    assert_eq!(std::fs::read(d.join("photo.jpg")).unwrap(), original);
+    assert!(!d.join("photo.jpg.bak").exists());
+    assert_eq!(
+        run_in(d, &["strip", "photo.jpg", "everything"])
+            .status
+            .code(),
+        Some(2)
+    );
+}

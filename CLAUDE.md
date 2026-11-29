@@ -17,11 +17,15 @@ changes. `README.md` is the user-facing description.
     `tiff.rs` (the IFD parser: bounded, loop-safe, problems not panics),
     `value.rs` (typed values), `tags.rs` (names and readings by IFD),
     `exif.rs` (IFDs to sections), `doc.rs` (`MetadataDoc`, `Section`,
-    `Entry`), `error.rs` (the one `Error`).
+    `Entry`), `error.rs` (the one `Error`), `edit.rs` (ops, tag
+    references, text to typed values), `writer.rs` (the EXIF block written
+    without moving anything), `compare.rs` (what differs between two
+    documents), and `edit` in `lib.rs`, which runs the writer and then
+    verifies the result.
   - The shared application layer the frontends call: `files.rs` (the
     services), `report.rs` (the sentences every frontend shows),
-    `storage.rs` (`Source`, with `Disk` and `Memory`; `Sink` and atomic
-    writes arrive with saving, step 3).
+    `storage.rs` (`Source` and `Sink`, with `Disk`, whose writes are atomic,
+    and `Memory`), `settings.rs` (the one settings file: `backup`).
 - `crates/silverfish-cli`: `args` (clap grammar) -> `main` (parse, route,
   one-line errors) -> `commands/<name>` (call the service) -> the report or
   JSON on stdout.
@@ -62,10 +66,19 @@ pinned like katydid's; bump it on purpose.
   MakerNotes are listed and written back byte for byte. That includes
   katydid's private chunks (PNG `ktYd`, WebP `ktyD`, JPEG APP15, TIFF tag
   65210).
-- **Nothing is written that was not verified.** (From step 3.) A save
-  re-parses its output and proves only the requested edits changed before
-  the user's file is touched. The first save keeps the original as `.bak`
-  unless the user turned backups off.
+- **Nothing already in an EXIF block moves.** The writer overwrites in place
+  or appends; it never lays a block out again. That is what keeps MakerNote
+  offsets valid without decoding MakerNotes. Do not "simplify" it into a
+  rewrite.
+- **Nothing is written that was not verified.** `edit` re-reads its output
+  and returns it only if every untouched entry is byte-identical (a
+  MakerNote at the same offset), every other segment is byte-identical, the
+  thumbnail is unchanged, and the named entries hold what was asked. A
+  failure is `Error::Verification`, a silverfish bug.
+- **Removed data is zeroed**, where nothing else in the block points at it.
+- **The first save keeps the original as `.bak`**, and a later save never
+  replaces an existing `.bak`; `restore` renames it back. Unless the user
+  turned backups off.
 
 ## Conventions
 

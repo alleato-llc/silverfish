@@ -52,6 +52,13 @@ pub struct Section {
     pub entries: Vec<Entry>,
 }
 
+impl Entry {
+    /// The stored TIFF type code.
+    pub fn type_code(&self) -> u16 {
+        self.type_code
+    }
+}
+
 /// One tag and its value, with where it came from.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Entry {
@@ -62,6 +69,9 @@ pub struct Entry {
     /// The stored TIFF type (`ASCII`, `RATIONAL`, ...).
     #[serde(rename = "type")]
     pub type_name: &'static str,
+    /// The stored TIFF type code.
+    #[serde(skip)]
+    pub type_code: u16,
     /// The number of items stored.
     pub count: u32,
     /// The value, typed.

@@ -13,6 +13,21 @@ pub enum Error {
     #[error("malformed file: {0}")]
     Malformed(String),
 
+    /// An edit that cannot be made as asked, in words that say why.
+    #[error("{0}")]
+    InvalidEdit(String),
+
+    /// A file already exists where one would be written, and replacing it
+    /// was not asked for.
+    #[error("{} already exists (not overwriting)", .0.display())]
+    Exists(std::path::PathBuf),
+
+    /// The edited file did not pass the check that only the requested
+    /// changes were made, so nothing was written. This is a bug in
+    /// silverfish, never in the file.
+    #[error("not saved: the edited file failed verification ({0}); this is a silverfish bug, please report it")]
+    Verification(String),
+
     /// Reading or writing a file failed.
     #[error(transparent)]
     Io(#[from] std::io::Error),
