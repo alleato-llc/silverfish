@@ -1066,3 +1066,11 @@ fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
     simple.remove_chunks_by_id(*b"VP8X");
     simple.dimensions()
 }
+
+/// The agent skill's library reference
+/// (`.claude/skills/silverfish/references/library.md`), compiled as
+/// doc-tests: every Rust block in it must build against this crate, so the
+/// skill cannot drift from the code.
+#[cfg(doctest)]
+#[doc = include_str!("../../../.claude/skills/silverfish/references/library.md")]
+pub struct SkillLibrary;
