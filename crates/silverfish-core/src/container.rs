@@ -200,16 +200,247 @@ pub(crate) fn jpeg_rebuilt(bytes: &[u8], change: ExifChange, strip_all: bool) ->
     Ok(jpeg.encoder().bytes().to_vec())
 }
 
-/// Every JPEG segment of `bytes` as written in the file, SOS with its
-/// scan; for checking that an edit left the others alone.
-pub(crate) fn jpeg_segments(bytes: &[u8]) -> Result<Vec<(u8, Vec<u8>)>> {
-    let jpeg = Jpeg::from_bytes(Bytes::copy_from_slice(bytes))
-        .map_err(|e| Error::Malformed(format!("JPEG: {e}")))?;
-    Ok(jpeg
-        .segments()
-        .iter()
-        .map(|s| (s.marker(), s.clone().encoder().bytes().to_vec()))
-        .collect())
+/// `bytes`, of `format`, with its EXIF changed as `change` says and, with
+/// `strip_all`, its metadata removed. Every other segment or chunk is
+/// carried over as it was, where it was.
+pub(crate) fn rebuilt(
+    format: Format,
+    bytes: &[u8],
+    change: ExifChange,
+    strip_all: bool,
+) -> Result<Vec<u8>> {
+    match format {
+        Format::Jpeg => jpeg_rebuilt(bytes, change, strip_all),
+        Format::Png => png_rebuilt(bytes, change, strip_all),
+        Format::WebP => webp_rebuilt(bytes, change, strip_all),
+        Format::Tiff => Err(Error::InvalidEdit(
+            "silverfish cannot edit TIFF files yet; it reads them".into(),
+        )),
+    }
+}
+
+/// The contents for a rebuilt EXIF chunk: `block`, behind the `Exif\0\0`
+/// header only if the chunk had one before, so nothing changes but what
+/// was asked.
+fn chunk_contents(previous: Option<&Bytes>, block: Vec<u8>) -> Bytes {
+    match previous {
+        Some(old) if old.starts_with(EXIF_HEADER) => {
+            let mut contents = EXIF_HEADER.to_vec();
+            contents.extend(block);
+            Bytes::from(contents)
+        }
+        _ => Bytes::from(block),
+    }
+}
+
+/// PNG chunks `strip all` keeps: the critical ones, and the ancillary ones
+/// a decoder needs to show the image as it was (colour, transparency,
+/// physical size, animation). Every other chunk is metadata or unknown, and
+/// goes: `eXIf`, the text chunks (XMP among them), `tIME`, and private
+/// chunks such as katydid's `ktYd`.
+pub(crate) fn png_kept_by_strip_all(kind: [u8; 4]) -> bool {
+    kind[0].is_ascii_uppercase()
+        || matches!(
+            &kind,
+            b"tRNS"
+                | b"gAMA"
+                | b"cHRM"
+                | b"sRGB"
+                | b"iCCP"
+                | b"sBIT"
+                | b"bKGD"
+                | b"pHYs"
+                | b"sPLT"
+                | b"hIST"
+                | b"cICP"
+                | b"mDCV"
+                | b"cLLI"
+                | b"acTL"
+                | b"fcTL"
+                | b"fdAT"
+        )
+}
+
+fn png_rebuilt(bytes: &[u8], change: ExifChange, strip_all: bool) -> Result<Vec<u8>> {
+    use img_parts::png::PngChunk;
+    let mut png = Png::from_bytes(Bytes::copy_from_slice(bytes))
+        .map_err(|e| Error::Malformed(format!("PNG: {e}")))?;
+    let chunks = png.chunks_mut();
+    let at = chunks.iter().position(|c| c.kind() == *b"eXIf");
+    match change {
+        ExifChange::Keep => {}
+        ExifChange::Remove => {
+            if let Some(at) = at {
+                chunks.remove(at);
+            }
+        }
+        ExifChange::Replace(block) => {
+            let previous = at.map(|i| chunks[i].contents().clone());
+            let chunk = PngChunk::new(*b"eXIf", chunk_contents(previous.as_ref(), block));
+            match at {
+                Some(at) => chunks[at] = chunk,
+                // Right after IHDR: eXIf must come before the image data.
+                None => chunks.insert(chunks.len().min(1), chunk),
+            }
+        }
+    }
+    if strip_all {
+        chunks.retain(|c| c.kind() == *b"eXIf" || png_kept_by_strip_all(c.kind()));
+    }
+    Ok(png.encoder().bytes().to_vec())
+}
+
+/// WebP chunks `strip all` keeps: the image, its alpha, animation and
+/// colour profile, and the VP8X header. EXIF, XMP and unknown chunks (a
+/// katydid note among them) go.
+pub(crate) fn webp_kept_by_strip_all(id: [u8; 4]) -> bool {
+    matches!(
+        &id,
+        b"VP8X" | b"VP8 " | b"VP8L" | b"ALPH" | b"ANIM" | b"ANMF" | b"ICCP"
+    )
+}
+
+/// VP8X flag bits.
+const VP8X_ALPHA: u8 = 0x10;
+const VP8X_EXIF: u8 = 0x08;
+const VP8X_XMP: u8 = 0x04;
+
+fn webp_rebuilt(bytes: &[u8], change: ExifChange, strip_all: bool) -> Result<Vec<u8>> {
+    use img_parts::riff::{RiffChunk, RiffContent};
+    let malformed = |why: &str| Error::Malformed(format!("WebP: {why}"));
+    let mut webp =
+        WebP::from_bytes(Bytes::copy_from_slice(bytes)).map_err(|e| malformed(&e.to_string()))?;
+    let dimensions = webp.dimensions();
+    let chunks = webp.chunks_mut();
+    let at = chunks.iter().position(|c| c.id() == *b"EXIF");
+    match change {
+        ExifChange::Keep => {}
+        ExifChange::Remove => {
+            if let Some(at) = at {
+                chunks.remove(at);
+            }
+        }
+        ExifChange::Replace(block) => {
+            let previous = at.and_then(|i| chunks[i].content().data().cloned());
+            let chunk = RiffChunk::new(
+                *b"EXIF",
+                RiffContent::Data(chunk_contents(previous.as_ref(), block)),
+            );
+            match at {
+                Some(at) => chunks[at] = chunk,
+                // After the image data, before XMP and anything unknown:
+                // the order the WebP specification gives.
+                None => {
+                    let after_image = chunks
+                        .iter()
+                        .rposition(|c| matches!(&c.id(), b"VP8 " | b"VP8L" | b"ALPH" | b"ANMF"))
+                        .map_or(chunks.len(), |i| i + 1);
+                    chunks.insert(after_image, chunk);
+                }
+            }
+        }
+    }
+    if strip_all {
+        chunks.retain(|c| webp_kept_by_strip_all(c.id()));
+    }
+
+    // The VP8X header: there must be one if any chunk needs the extended
+    // format, and its EXIF and XMP flags must say which of those it has.
+    let has = |id: &[u8; 4]| chunks.iter().any(|c| c.id() == *id);
+    let (exif, xmp) = (has(b"EXIF"), has(b"XMP "));
+    match chunks.iter().position(|c| c.id() == *b"VP8X") {
+        Some(i) => {
+            let Some(data) = chunks[i].content().data() else {
+                return Err(malformed("its VP8X chunk is not data"));
+            };
+            let mut header = data.to_vec();
+            if header.len() < 10 {
+                return Err(malformed("its VP8X chunk is too short"));
+            }
+            header[0] = (header[0] & !(VP8X_EXIF | VP8X_XMP))
+                | if exif { VP8X_EXIF } else { 0 }
+                | if xmp { VP8X_XMP } else { 0 };
+            chunks[i] = RiffChunk::new(*b"VP8X", RiffContent::Data(Bytes::from(header)));
+        }
+        None if exif || xmp => {
+            // A simple WebP gaining metadata becomes extended. The canvas is
+            // the image's size, and alpha is flagged if the image has it.
+            let (w, h) = dimensions.ok_or_else(|| malformed("its size cannot be read"))?;
+            let alpha = chunks.iter().any(|c| {
+                c.id() == *b"ALPH"
+                    || (c.id() == *b"VP8L" && c.content().data().is_some_and(|d| vp8l_has_alpha(d)))
+            });
+            let mut header = vec![
+                if exif { VP8X_EXIF } else { 0 }
+                    | if xmp { VP8X_XMP } else { 0 }
+                    | if alpha { VP8X_ALPHA } else { 0 },
+                0,
+                0,
+                0,
+            ];
+            header.extend(&(w - 1).to_le_bytes()[..3]);
+            header.extend(&(h - 1).to_le_bytes()[..3]);
+            chunks.insert(
+                0,
+                RiffChunk::new(*b"VP8X", RiffContent::Data(Bytes::from(header))),
+            );
+        }
+        None => {}
+    }
+    Ok(webp.encoder().bytes().to_vec())
+}
+
+/// The `alpha_is_used` bit of a VP8L bitstream: after its signature byte,
+/// 14 bits of width and 14 of height.
+fn vp8l_has_alpha(data: &[u8]) -> bool {
+    data.get(1..5)
+        .map(|b| u32::from_le_bytes(b.try_into().unwrap()) >> 28 & 1 == 1)
+        .unwrap_or(false)
+}
+
+/// A WebP's VP8X header, if it has one.
+pub(crate) fn webp_vp8x(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+    let webp = WebP::from_bytes(Bytes::copy_from_slice(bytes))
+        .map_err(|e| Error::Malformed(format!("WebP: {e}")))?;
+    Ok(webp
+        .chunk_by_id(*b"VP8X")
+        .and_then(|c| c.content().data().map(|d| d.to_vec())))
+}
+
+/// Every segment or chunk of `bytes` as written, apart from the EXIF one
+/// (and a WebP's VP8X header, which is checked on its own), and with
+/// `strip`, apart from what `strip all` removes: what an edit must leave
+/// byte for byte.
+pub(crate) fn untouched(format: Format, bytes: &[u8], strip: bool) -> Result<Vec<Vec<u8>>> {
+    let owned = Bytes::copy_from_slice(bytes);
+    let malformed = |e: img_parts::Error| Error::Malformed(format!("{format}: {e}"));
+    Ok(match format {
+        Format::Jpeg => Jpeg::from_bytes(owned)
+            .map_err(malformed)?
+            .segments()
+            .iter()
+            .filter(|s| !(s.marker() == 0xE1 && s.contents().starts_with(EXIF_HEADER)))
+            .filter(|s| !strip || kept_by_strip_all(s.marker()))
+            .map(|s| s.clone().encoder().bytes().to_vec())
+            .collect(),
+        Format::Png => Png::from_bytes(owned)
+            .map_err(malformed)?
+            .chunks()
+            .iter()
+            .filter(|c| c.kind() != *b"eXIf")
+            .filter(|c| !strip || png_kept_by_strip_all(c.kind()))
+            .map(|c| c.clone().encoder().bytes().to_vec())
+            .collect(),
+        Format::WebP => WebP::from_bytes(owned)
+            .map_err(malformed)?
+            .chunks()
+            .iter()
+            .filter(|c| c.id() != *b"EXIF" && c.id() != *b"VP8X")
+            .filter(|c| !strip || webp_kept_by_strip_all(c.id()))
+            .map(|c| c.clone().encoder().bytes().to_vec())
+            .collect(),
+        Format::Tiff => Vec::new(),
+    })
 }
 
 /// Bytes of a `len`-byte file of `format` that no listed item accounts

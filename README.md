@@ -9,8 +9,8 @@ line, a terminal UI and a desktop window, sharing one engine.
 their container, segment by segment, and their EXIF, every value typed,
 with a Canon MakerNote's values (lens, serial numbers, firmware, owner,
 camera settings) read out too.
-JPEG files can be edited: set, remove and strip EXIF, with the original kept
-as a `.bak` the first time. PNG, WebP and TIFF editing, IPTC and XMP come
+JPEG, PNG and WebP files can be edited: set, remove and strip EXIF, with the
+original kept as a `.bak` the first time. TIFF editing, IPTC and XMP come
 next; [PLAN.md](PLAN.md) has the design and the build order.
 
 ## Building
@@ -85,6 +85,12 @@ crafted value cannot drive your terminal.
   the MakerNote and thumbnail must be untouched.
 - **Removed means removed.** `strip gps` zeroes the location's bytes; it does
   not just unlink them.
+- **`strip all` keeps what the image needs to look the same:** a JPEG's
+  JFIF, ICC and Adobe segments, a PNG's colour, transparency and animation
+  chunks, a WebP's image, alpha, animation and colour profile. Everything
+  else goes, katydid notes included.
+- **A WebP becomes extended only when it has to.** Adding EXIF to a simple
+  WebP gives it a VP8X header with the image's own size and alpha flag.
 - Tools decode a MakerNote by Make and Model, so changing those can make its
   values unreadable even though its bytes are kept; silverfish says so when
   it happens.

@@ -424,7 +424,7 @@ fn exiftool_reads_every_edit_without_new_warnings_or_a_changed_makernote() {
     for entry in corpus
         .entries()
         .iter()
-        .filter(|e| e.group != "broken" && e.key.ends_with(".jpg"))
+        .filter(|e| e.group != "broken" && !e.key.ends_with(".tiff"))
     {
         let bytes = corpus.load(entry).unwrap();
         let doc = read(&bytes).unwrap();
@@ -442,7 +442,11 @@ fn exiftool_reads_every_edit_without_new_warnings_or_a_changed_makernote() {
             ops.push(parse_assignment(&doc, "Exif:DateTimeOriginal=2020:02:20 20:20:20").unwrap());
         }
         let out = edit(&bytes, &ops).unwrap_or_else(|e| panic!("{}: {e}", entry.key));
-        let (before, after) = (dir.path().join("before.jpg"), dir.path().join("after.jpg"));
+        let ext = entry.key.rsplit('.').next().unwrap();
+        let (before, after) = (
+            dir.path().join(format!("before.{ext}")),
+            dir.path().join(format!("after.{ext}")),
+        );
         std::fs::write(&before, &bytes).unwrap();
         std::fs::write(&after, &out.bytes).unwrap();
         let (a, b) = (exiftool_all(&before), exiftool_all(&after));
@@ -475,8 +479,8 @@ fn exiftool_reads_every_edit_without_new_warnings_or_a_changed_makernote() {
         }
         edited += 1;
     }
-    eprintln!("{edited} corpus JPEGs edited and read back by ExifTool");
-    assert!(edited > 0, "the corpus has no JPEGs");
+    eprintln!("{edited} corpus files edited and read back by ExifTool");
+    assert!(edited > 0, "the corpus has nothing to edit");
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
@@ -547,5 +551,42 @@ fn exiftool_reads_the_canon_fixture_as_silverfish_does() {
         );
         assert_eq!(compared, 7 + 18, "{name}: every value in the table");
         assert!(found.is_empty(), "{}", found.join("\n"));
+    }
+}
+
+#[test]
+fn exiftool_accepts_exif_added_to_a_file_that_had_none() {
+    use silverfish_core::edit;
+    use silverfish_core::edit::parse_assignment;
+    if !exiftool_available() {
+        eprintln!("ExifTool is not installed; skipping");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for (name, bytes) in [
+        ("simple.webp", plain(Kind::WebP)),
+        ("alpha.webp", silverfish_fixtures::webp_with_alpha()),
+        ("plain.png", plain(Kind::Png)),
+        ("plain.jpg", plain(Kind::Jpeg)),
+    ] {
+        let doc = read(&bytes).unwrap();
+        let out = edit(
+            &bytes,
+            &[parse_assignment(&doc, "Artist=Ana Ruiz").unwrap()],
+        )
+        .unwrap();
+        let path = dir.path().join(name);
+        std::fs::write(&path, &out.bytes).unwrap();
+        let tags = exiftool_all(&path);
+        let warnings: Vec<_> = tags
+            .iter()
+            .filter(|(k, _)| k.ends_with(":Warning"))
+            .collect();
+        assert!(warnings.is_empty(), "{name}: {warnings:?}");
+        assert_eq!(
+            tags.get("IFD0:Artist").and_then(Json::as_str),
+            Some("Ana Ruiz"),
+            "{name}"
+        );
     }
 }

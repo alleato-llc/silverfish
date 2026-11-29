@@ -267,7 +267,7 @@ fn edits_that_cannot_be_made_say_why_and_change_nothing() {
             &["rm", "photo.jpg", "Exif:LensModel"][..],
             "does not have it",
         ),
-        (&["set", "photo.png", "Artist=x"][..], "only JPEG"),
+        (&["set", "photo.tiff", "Artist=x"][..], "cannot edit TIFF"),
         (&["restore", "photo.jpg"][..], "no backup"),
         (&["config", "colour", "on"][..], "not a setting"),
     ] {

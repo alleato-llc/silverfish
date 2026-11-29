@@ -115,11 +115,10 @@ pub fn edit(bytes: &[u8], ops: &[Op]) -> Result<Edited> {
         return Err(Error::InvalidEdit("nothing to change".into()));
     }
     let before = read(bytes)?;
-    if before.format != Format::Jpeg {
-        return Err(Error::InvalidEdit(format!(
-            "silverfish cannot edit {} files yet, only JPEG; it reads them",
-            before.format
-        )));
+    if before.format == Format::Tiff {
+        return Err(Error::InvalidEdit(
+            "silverfish cannot edit TIFF files yet, only JPEG, PNG and WebP; it reads them".into(),
+        ));
     }
     if let Some(problem) = before.problems.first() {
         return Err(Error::InvalidEdit(format!(
@@ -148,7 +147,7 @@ pub fn edit(bytes: &[u8], ops: &[Op]) -> Result<Edited> {
             container::ExifChange::Replace(writer::apply(&block, &exif_ops)?)
         }
     };
-    let out = container::jpeg_rebuilt(bytes, change, strip_all)?;
+    let out = container::rebuilt(before.format, bytes, change, strip_all)?;
     let after = read(&out)?;
     verify(bytes, &before, &out, &after, ops)?;
     let mut notes = Vec::new();
@@ -243,19 +242,45 @@ fn verify(
     }
     let strip_all = ops.contains(&Op::Strip(Preset::All));
 
-    // Every segment but the EXIF one is as it was, less what strip removes.
-    let is_exif = |(marker, bytes): &(u8, Vec<u8>)| {
-        *marker == 0xE1 && bytes.get(4..).is_some_and(|c| c.starts_with(b"Exif\0\0"))
-    };
-    let others = |bytes: &[u8], strip: bool| -> Result<Vec<(u8, Vec<u8>)>> {
-        Ok(container::jpeg_segments(bytes)?
-            .into_iter()
-            .filter(|s| !is_exif(s))
-            .filter(|(marker, _)| !strip || container::kept_by_strip_all(*marker))
-            .collect())
-    };
-    if others(before_bytes, strip_all)? != others(after_bytes, false)? {
-        return fail("a segment other than the EXIF changed".into());
+    // Every segment or chunk but the EXIF one is as it was, less what
+    // strip removes.
+    let format = before.format;
+    if container::untouched(format, before_bytes, strip_all)?
+        != container::untouched(format, after_bytes, false)?
+    {
+        return fail("a segment or chunk other than the EXIF changed".into());
+    }
+    // A WebP's VP8X header: only its EXIF and XMP flags may change, and
+    // only to match the chunks present; one added for new EXIF must give
+    // the image's own size.
+    if format == Format::WebP {
+        let (old, new) = (
+            container::webp_vp8x(before_bytes)?,
+            container::webp_vp8x(after_bytes)?,
+        );
+        let exif = after.container.iter().any(|i| i.name == "EXIF");
+        let xmp = after.container.iter().any(|i| i.name == "XMP ");
+        match (old, new) {
+            (_, None) if exif || xmp => return fail("EXIF or XMP without a VP8X header".into()),
+            (Some(old), Some(new)) => {
+                let flags =
+                    (old[0] & !0x0C) | if exif { 0x08 } else { 0 } | if xmp { 0x04 } else { 0 };
+                if new[0] != flags || new[1..] != old[1..] {
+                    return fail("the VP8X header changed beyond its EXIF and XMP flags".into());
+                }
+            }
+            (None, Some(new)) => {
+                let canvas = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], 0]) + 1;
+                let size = (canvas(&new[4..7]), canvas(&new[7..10]));
+                let image = image_size(before_bytes);
+                if Some(size) != image || new[0] & 0x08 == 0 {
+                    return fail(format!(
+                        "a new VP8X header says {size:?}, the image is {image:?}"
+                    ));
+                }
+            }
+            _ => {}
+        }
     }
 
     // Every entry is what the ops say: untouched ones byte for byte.
@@ -330,7 +355,7 @@ fn verify(
     // The thumbnail's bytes, unless strip removed it with the rest.
     if !strip_all {
         let thumbnail = |bytes: &[u8]| -> Result<Option<Vec<u8>>> {
-            let Some(block) = container::parse(Format::Jpeg, bytes)?.exif else {
+            let Some(block) = container::parse(format, bytes)?.exif else {
                 return Ok(None);
             };
             Ok(writer::thumbnail(&block.bytes))
@@ -340,4 +365,13 @@ fn verify(
         }
     }
     Ok(())
+}
+
+/// A WebP's image size from its bitstream, read by img-parts (independent of
+/// silverfish's own VP8X handling).
+fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let webp = img_parts::webp::WebP::from_bytes(img_parts::Bytes::copy_from_slice(bytes)).ok()?;
+    let mut simple = webp.clone();
+    simple.remove_chunks_by_id(*b"VP8X");
+    simple.dimensions()
 }

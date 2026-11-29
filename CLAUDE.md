@@ -13,7 +13,10 @@ changes. `README.md` is the user-facing description.
     `write_unchanged`, the no-op write, which refuses rather than return
     anything but its input), `format.rs` (which format bytes are, from their
     signature), `container.rs` (the segments or chunks a file is made of,
-    through img-parts; TIFF's header by hand; the EXIF block they hold),
+    through img-parts; TIFF's header by hand; the EXIF block they hold;
+    rebuilding a JPEG, PNG or WebP with its EXIF changed, chunk placement
+    and WebP's VP8X header done here, not by img-parts' `set_exif`, which
+    moves chunks),
     `tiff.rs` (the IFD parser: bounded, loop-safe, problems not panics),
     `value.rs` (typed values), `tags.rs` (names and readings by IFD),
     `exif.rs` (IFDs to sections), `makernote.rs` (the `MakerNote` trait
