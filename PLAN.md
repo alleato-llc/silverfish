@@ -375,7 +375,12 @@ Each step has an exit criterion; the next starts only when it holds.
     would depend on the driver; and `image_view` left to fill its box drew
     a small image past it, over the title, so it gets an exact fitted size.
 11. **Release 0.1.0:** a corpus run on Javier's machine, README,
-    CHANGELOG, the agent skill.
+    CHANGELOG, the agent skill. **In progress:** the README is rewritten for
+    the release, the CHANGELOG is one grouped 0.1.0 entry (still
+    Unreleased), and the agent skill (`.claude/skills/silverfish`) is
+    written, its every documented command run against the sample image and
+    its library examples compiled as doc-tests. Waiting on the corpus run
+    and the look at the real window, both Javier's.
 
 ## Testing strategy
 
