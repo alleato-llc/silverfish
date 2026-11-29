@@ -1,0 +1,305 @@
+# silverfish: plan
+
+silverfish is a Rust image metadata editor, with viewing built in, for
+JPEG, PNG, WebP and TIFF files. It has a command line, a terminal UI and a
+desktop window on [rime](https://github.com/alleato-llc/rime), and is built
+the way katydid is.
+
+Refined on 2026-11-29 from the
+[handoff plan](https://claude.ai/artifact/TXLd9scVPNMCCxUSba45XB), whose first
+task (reconcile with katydid and rime) is done here: checked against katydid
+at `ce6ea09` and rime at `b50b05b`, both read locally.
+
+## Decisions
+
+| Area | Decision | Why |
+|---|---|---|
+| Name | `silverfish`; crates `silverfish-core`, `-cli` (binary `silverfish`), `-tui` (run as `silverfish tui`), `-gui` (binary `silverfish-gui`), `-fixtures`, `-oracle` | katydid's naming and split: the CLI binary also hosts the TUI. |
+| Workspace | One Cargo workspace with the GUI in it; rime as a path dependency on `../rime/rime`. CI checks rime out beside the repo. | Chosen over dorado's and datos's split (GUI excluded, rime pinned by git rev): one `cargo test --workspace` covers everything. |
+| The one exclusion | `silverfish-oracle` is outside the workspace, with its own `Cargo.lock`. | It links Adobe's C++ XMP toolkit and shells out to ExifTool. As a member, every `cargo test --workspace` would need a C++ toolchain. |
+| Containers | [img-parts](https://crates.io/crates/img-parts) 0.4.2 for JPEG, PNG and WebP. TIFF files are read and written by our own IFD layer. | img-parts is MIT/Apache, active (release Nov 2026) and models segments and chunks. It does not do TIFF, which is our IFD layer anyway. |
+| Formats in v1 | JPEG, PNG, WebP and TIFF, all editable. HEIC, AVIF and JPEG XL later. | The first release covers the formats people edit most. |
+| Metadata layers | We own TIFF/IFD (EXIF, GPS), IPTC-IIM and XMP (on quick-xml). ICC is read only. | Anything written back has to be ours; see Library vs build. |
+| Fixtures | Generated fixtures in `silverfish-fixtures`, committed as code. Real camera and phone files in `../silverfish-corpus`, a sibling git repo with no remote. | katydid commits no images, but MakerNotes and real-world quirks cannot be generated. |
+| MakerNotes | Canon in v1, behind a per-maker `MakerNote` trait and registry. Other makers' notes stay opaque and are only edited in place. | Adding a maker is one new implementation, with no change to the writer. |
+| Saving | The first save keeps the original as `<name>.bak`; later saves edit the file in place and leave that `.bak` alone. `restore` puts the `.bak` back over the edited file. A `backup` setting (on by default) turns backups off for users who opt in. | Every edit can be undone back to the original until the user chooses otherwise. |
+| License | MIT, like katydid and rime. | Decided. |
+
+## What the reconciliation found
+
+Where the handoff plan and katydid differ, katydid wins unless the row says
+the difference is deliberate.
+
+| Topic | Handoff plan said | katydid / rime does | silverfish does |
+|---|---|---|---|
+| GUI-only crate | `meta-gui-kit` outside the workspace for app widgets | katydid has none: GUI logic is a pure `App::step`, tested with `iced_test` | No gui-kit. App widgets (hex view, tag row, diff view) live in `silverfish-gui/src/widgets/`. Promote one to rime when a second app wants it (rime's own rule). |
+| Shared layer | Edit pipeline in core | Frontends decide nothing; `files` (validation, overwrite rules), `report` (wording), `storage` (`Source`/`Sink`, `Disk`, `Memory`) | Same layer in `silverfish-core`. Every rule about what is valid, every sentence and every way a file is written lives there. |
+| Errors | Not specified | One `thiserror` `Error` in core; CLI prints `katydid: <message>`, exits 1, usage errors 2 | Same, with `silverfish:` as the prefix. |
+| Config, logging | Not specified | No config file; behaviour from flags and `KATYDID_*` environment variables; no logging | **Deliberate difference:** one settings file, holding `backup` for now. It is read and written by `silverfish-core` (`settings`), so all three frontends share it. Frontends pass its path, as rime's theme persistence does. Flags and `SILVERFISH_*` variables override it per run. No logging. |
+| Output flags | `--format table\|json\|ndjson` | `--json` | `--json`. A command that walks several files prints one JSON object per line (NDJSON). Tables are the default. |
+| Tests | Not specified | In each crate's `tests/`, never inline. rime: unit tests in a sibling `foo_tests.rs`. Every parser of untrusted bytes gets a proptest in `tests/properties.rs`. | Same. proptest is part of the gate; cargo-fuzz targets are extra, run on demand. |
+| Untrusted input | Bounded offsets, loop detection | Every value read from a file is bounded before use; decoding has a deadline | Same: bound every count and offset, detect IFD loops, cap XMP size, decode previews with a deadline. |
+| Writing files | Temp file in the same directory, atomic rename | `Disk`: random-named temp opened with `create_new`, synced, renamed | Same, plus: keep the original file's permissions on an in-place save (katydid never edits in place, so it never needed this). |
+| Overwriting | In-place save, optional `.orig` | Nothing overwritten without consent; the cover never | **Deliberate difference:** saving over the file is the point of an editor. It happens only after the verify step, and by default the original is kept as `.bak` (see the pipeline). `--out` writes a copy instead. |
+| GUI preview | iced's image widget | rime builds iced with `image-without-codecs` and has an `image_view` widget over raw RGBA (`rime::widgets::Rgba`) | Decode with the `image` crate (with a deadline) and show it in rime's `image_view`, as katydid does. |
+| GUI tree | Section tree | rime has no tree widget | GUI: `tabs` per namespace over a `grid`. TUI: a ratatui tree. Build a tree in the app if the GUI still wants one. |
+| Gate and CI | Not specified | `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`; macOS; pinned toolchain | Same, plus a separate oracle job (below). `[profile.dev.package."*"] opt-level = 3` for the codecs. |
+| Release notes | Not specified | `CHANGELOG.md`; a skill in `.claude/skills/` | Same, from the first release. |
+
+### rime, verified
+
+Every component the handoff mapped exists in rime, iced 0.14, re-exported as
+`rime::iced`:
+
+- Window: `menu_bar`, `status_bar`, `header`, `tabs` (one per namespace:
+  Exif, IPTC, XMP, ICC, Container).
+- Tag rows: `grid`, a virtualized spreadsheet with frozen headers, column
+  resizing and per-cell elements. A 16-column hex view is a second `grid`.
+- Summary: `card`, `stat`, `pill` (namespace and dirty state).
+- Typed editors: `input`, `select`, `stepper`, `toggle`, `labeled`.
+- Flow: `dialog` (save or discard), `modal`, `banner` (write errors),
+  `context_menu` (copy), `path_field` (open).
+- Preview: `image_view` over decoded RGBA. It is missing from rime's own
+  CLAUDE.md component list; katydid uses it.
+- Host duties: register `rime::icons::FONT_BYTES`, open the palette once per
+  render with `theme::enter`, return `ThemeChoice::theme()` from `theme()`.
+
+Read `../rime/ICED.md` before writing iced code. Its two traps here: content
+taller than the window silently stops rendering without a `scrollable`, and
+window screenshots drop `text_editor` content.
+
+### Outside crates, checked 2026-11-29
+
+| Crate | Version | License | Use |
+|---|---|---|---|
+| [img-parts](https://crates.io/crates/img-parts) | 0.4.2 | MIT OR Apache-2.0 | Containers: JPEG, PNG, WebP |
+| [quick-xml](https://crates.io/crates/quick-xml) | 0.42.0 | MIT | XMP reader and writer |
+| [xmp_toolkit](https://crates.io/crates/xmp_toolkit) | 1.12.1 (the handoff linked 0.7.5) | MIT OR Apache-2.0 | Oracle only; needs Rust 1.88 and a C++ build |
+| [kamadak-exif](https://crates.io/crates/kamadak-exif) | 0.6.2 | BSD-2-Clause | Test cross-check |
+| [nom-exif](https://crates.io/crates/nom-exif) | 3.8.0 | not listed on crates.io | Test cross-check only once its license is confirmed |
+| [little_exif](https://crates.io/crates/little_exif) | 0.6.23 | MIT OR Apache-2.0 | Possible stopgap for HEIC/AVIF/JPEG XL, later |
+| [exiftool-rs](https://crates.io/crates/exiftool-rs) | 1.0.0 | GPL-3.0-or-later | Avoid: GPL would force the license |
+
+ExifTool itself is the oracle and is not installed on this machine
+(`brew install exiftool`); CI installs it in the oracle job.
+
+### Living beside katydid
+
+katydid's container mode stores notes in private chunks: PNG `ktYd`, WebP
+`ktyD`, JPEG APP15 segments, TIFF tag 65210. silverfish must list them as
+unknown container items and keep them byte-identical through every edit. A
+`strip` that removes everything removes them too, and its help says so. The
+corpus should include katydid-made files of each format.
+
+## Workspace layout
+
+```
+silverfish/
+├── Cargo.toml                 workspace; excludes crates/silverfish-oracle
+├── crates/
+│   ├── silverfish-core        model, parsers, writers, edit ops, files/report/storage
+│   ├── silverfish-cli         `silverfish` binary: args, commands, output; hosts `tui`
+│   ├── silverfish-tui         ratatui app: plain state, keys in, frame out
+│   ├── silverfish-gui         `silverfish-gui`: App::step + Effects, widgets/, rime
+│   ├── silverfish-fixtures    dev-only: generated JPEG/PNG/WebP/TIFF with known metadata
+│   └── silverfish-oracle      outside the workspace: xmp_toolkit + ExifTool comparisons
+├── CHANGELOG.md
+├── CLAUDE.md
+└── README.md
+```
+
+`silverfish-fixtures` must not depend on `silverfish-core`, so a fixture
+cannot agree with a bug by construction (katydid's rule).
+
+The corpus is a sibling checkout, `../silverfish-corpus`, with no remote.
+Tests that use it find it through `SILVERFISH_CORPUS` (default
+`../silverfish-corpus`) and print a note and skip when it is absent. CI has
+no corpus, so CI runs the generated fixtures only, and corpus runs happen on
+Javier's machine before each release.
+
+## Core data model and provenance
+
+Unchanged from the handoff. Frontends see one serde-serializable
+`MetadataDoc`; edits apply to it and are written from it, so what the user
+sees is what gets saved.
+
+- **Sections** by namespace: Exif, Tiff, Gps, Iptc, Xmp, Icc, plus
+  container-level items (JPEG segments, PNG chunks, WebP chunks).
+- **Entries**: tag id and name, a typed `Value` (ASCII, byte, short, long,
+  rational, signed rational, undefined, time, GPS coordinate, raw binary) and
+  provenance: source block, byte offset, original bytes.
+- **Unknown tags and MakerNotes** stay opaque, with their raw bytes, and are
+  written back untouched.
+- **`Summary`** (camera, lens, exposure, dates, location) is derived, never
+  stored. Conflicts between EXIF, IPTC and XMP are reported, not merged away.
+- **Edit ops** (`Set`, `Delete`, `StripGroup`, `CopyFrom`, `ShiftTime`,
+  `SetGps`) apply to the doc and produce a diff before anything is written.
+
+## Library vs build
+
+| Layer | Choice | Reason |
+|---|---|---|
+| JPEG, PNG, WebP containers | img-parts | Reads and writes segments and chunks. Check how it handles WebP's VP8X header: adding EXIF or XMP to a simple VP8/VP8L file needs a VP8X header with the right flag bits. |
+| TIFF/IFD, EXIF and GPS tag tables | Build | Editing needs a writable model, MakerNote offsets need our control, and TIFF files are this layer. |
+| IPTC-IIM | Build | Small binary format in the JPEG APP13 Photoshop resource (and TIFF tag 33723). |
+| XMP | Build on quick-xml | See XMP plan. |
+| ICC | Build, read only | Header and tag list. |
+| HEIC, AVIF, JPEG XL | Later | Edits can shift item offsets; decide then whether to build or use little_exif. |
+
+## XMP plan
+
+Unchanged from the handoff: pure Rust on quick-xml, checked against Adobe's
+toolkit only in `silverfish-oracle`, so no release needs a C++ build.
+
+- **Locate:** JPEG APP1 with the XMP namespace header, PNG iTXt
+  (`XML:com.adobe.xmp`), the WebP `XMP ` chunk, TIFF tag 700.
+- **Model:** properties by namespace and path; simple, struct, array (seq,
+  bag, alt) or language-alt values with qualifiers. Unrecognized subtrees are
+  kept as raw XML.
+- **Writer:** re-serialize a packet only when it was edited, keeping its
+  padding so a small edit fits in place.
+- **Refuse what cannot round-trip:** show it read-only with the reason.
+  First cases: JPEG ExtendedXMP (packets over 64 KB split across segments)
+  and unfamiliar structures.
+- **Sequencing:** XMP read ships with `show`; XMP write waits for the oracle.
+
+## Edit pipeline and safety invariants
+
+No save reaches the user's file until a re-parse of the output proves that
+only the requested edits changed. The pipeline lives in `silverfish-core`'s
+`files` layer and writes only through `storage::Sink`.
+
+1. Read the file through `Source`; parse into container items and a
+   `MetadataDoc`.
+2. Apply typed edit ops, validating values on the way in: the EXIF date
+   format, rational ranges, ASCII with its terminating NUL.
+3. Show the diff: CLI `--dry-run`, a review pane in the GUI, a confirm step
+   in the TUI.
+4. Serialize in memory; pixel data is copied byte for byte.
+5. Re-parse the new bytes and assert the only differences from the original
+   doc are the requested ops. Nothing is written if this fails.
+6. Write through `Disk`: a random-named temp beside the file
+   (`create_new`), synced, given the original's permissions.
+7. With `backup` on (the default): hard-link the original to `<name>.bak`
+   (a copy where links are not supported), then rename the temp over the
+   original. Linking first keeps the replacement atomic: at every moment
+   the file's name holds either the old file or the new one. With `backup`
+   off: rename over the original, no `.bak`. With `--out`: write the new file
+   there and leave the original alone.
+
+If `<name>.bak` already exists, step 7 skips the link: the edit is saved in
+place and the `.bak` is left exactly as it is. It holds the file as it was
+before silverfish first changed it, so however many edits follow, one
+restore takes the file back to that original.
+
+**Restore** undoes every change since the backup: it renames `<name>.bak`
+over `<name>`, an atomic rename, so afterwards the original is back under
+its own name and no `.bak` remains. It works even if `<name>` was deleted.
+With no `.bak` (backups off, or already restored) it refuses and says why.
+The GUI and TUI ask before restoring, since the edits are lost; the CLI
+command is itself the confirmation.
+
+Invariants:
+
+- With no ops, parse then write gives a byte-identical file.
+- Unknown tags, MakerNotes, unknown chunks (katydid's among them) and
+  unrecognized XMP survive every edit.
+- MakerNotes often hold offsets: keep the block where it is when the EXIF
+  block can be edited in place. When it must move, only a maker with a
+  `MakerNote` implementation (Canon in v1) may move it, fixing its offsets;
+  for every other maker the edit is refused with the reason.
+- In a TIFF file, image data never moves: a grown IFD is appended at the end
+  and the pointer to it updated, so strip and tile offsets stay valid.
+- EXIF, IPTC and XMP stay in sync by policy: editing a title, date or keyword
+  updates every place it lives.
+
+## Frontends
+
+All three call the same core services and show `report`'s sentences.
+
+- **CLI (clap):** `show`, `get`, `set`, `rm`, `strip` (presets: GPS, serial
+  numbers, everything), `copy`, `shift-time`, `diff`, `restore`, `config`,
+  `tui`. Flags: `--json`,
+  `--dry-run`, `--no-backup` / `--backup` (override the setting for one
+  run), `--out`, `--force`, directory recursion, batch edits from CSV or
+  JSON. `silverfish config backup off` changes the setting. Results on stdout, everything else on stderr.
+- **TUI (ratatui):** file list, section tree, detail and hex pane, `/`
+  filter, an edit modal, dirty markers, save or discard, and restore
+  original (shown when a `.bak` exists). Tested by key events against a
+  `TestBackend`.
+- **GUI (iced 0.14 through rime):** the components listed under "rime,
+  verified", plus a "Restore original" action, shown when the file has a
+  `.bak` and confirmed in a `dialog`. `App::step` is a pure transition
+  returning effects; tests drive it and `iced_test`'s simulator, typing and
+  clicking by label as katydid's `tests/gui.rs` does. A `SILVERFISH_SHOT`
+  harness captures the window for review.
+
+## Build order
+
+Each step has an exit criterion; the next starts only when it holds.
+
+1. **Skeleton:** the workspace, the gate, CI, `silverfish-fixtures`
+   generating a JPEG, PNG, WebP and TIFF with known EXIF (checked by the
+   `image` crate and kamadak-exif). `show` lists each file's container.
+   Exit: the gate green on `show`. CI checks rime out only once the GUI
+   crate exists (step 10); until then nothing depends on it.
+2. **Core on JPEG:** img-parts plus our IFD model and EXIF/GPS tables;
+   `show`. Known risk, from step 1: img-parts skips stray bytes between
+   JPEG segments and markers without a length (fill bytes, `TEM`), so a
+   file with such padding may not re-encode byte for byte. If the corpus
+   shows it, keep the original bytes of untouched segments, or parse JPEG
+   ourselves. Exit: no-op round trip byte-identical on fixtures and corpus
+   JPEGs; values match ExifTool's JSON.
+3. **Edit ops, saving and CLI:** `get`, `set`, `rm`, `strip`, `diff`,
+   `--dry-run`, the `.bak` save, `restore` and the `backup` setting. Exit:
+   every edit passes the verify step, ExifTool reads the output without
+   warnings, and the `.bak` matches the original byte for byte.
+4. **Canon MakerNotes** behind the `MakerNote` trait. Exit: an edit that
+   moves the EXIF block keeps every Canon MakerNote value readable by
+   ExifTool, on the corpus's Canon files.
+5. **PNG and WebP** through img-parts (eXIf, iTXt XMP; WebP `EXIF` and
+   `XMP ` chunks, VP8X flags). Exit: the round-trip and verify tests pass for
+   both.
+6. **TIFF files** on our own IFD layer. Exit: the same, plus strip and tile
+   offsets unchanged after every edit.
+7. **IPTC read and write, XMP read.** Exit: values match ExifTool's JSON.
+8. **Oracle, then XMP write.** Exit: edits agree with xmp_toolkit, and
+   untouched properties are byte-identical.
+9. **TUI** with the edit modal and a backup toggle.
+10. **GUI** on rime, with the backup setting in its settings pane.
+11. **Release 0.1.0:** a corpus run on Javier's machine, README,
+    CHANGELOG, the agent skill.
+
+## Testing strategy
+
+The writer is the risky part: a bad write silently damages someone's photo.
+
+- **Generated fixtures** (`silverfish-fixtures`): every format with known
+  EXIF, GPS, IPTC and XMP, built in code. These run in every `cargo test`.
+- **Corpus** (`../silverfish-corpus`, local only): photos from several
+  cameras and phones, Canon bodies for the MakerNote work, files saved by
+  editing software, katydid-made files, and truncated or corrupt files.
+  Only files Javier has the rights to.
+- **Saving:** the `.bak` is byte-identical to the original; a second edit
+  saves in place and leaves the `.bak` byte-identical; with `backup` off no
+  `.bak` appears; the saved file keeps the original's permissions.
+- **Restore:** after any number of edits, `restore` leaves the file
+  byte-identical to the original and removes the `.bak`; with no `.bak` it
+  refuses and changes nothing.
+- **Round trip:** no ops gives a byte-identical file.
+- **Only intended changes:** after every edit, the re-parsed doc differs
+  from the original only by the requested ops.
+- **Properties:** a proptest per parser and writer in `tests/properties.rs`:
+  no panic on any input, and what is written reads back.
+- **Oracles** (`silverfish-oracle`, CI job): ExifTool's JSON for reads,
+  xmp_toolkit for XMP edits, kamadak-exif for EXIF reads.
+- **Frontends:** the CLI by running the binary, the TUI by key events, the
+  GUI by `App::step` plus `iced_test`. An end-to-end test checks the written
+  file with an independent reader, not only with silverfish.
+
+## Open questions
+
+All four from the first pass are answered: MIT; the corpus is a local
+sibling repo; Canon first, behind a per-maker trait; `.bak` on first save,
+in-place edits after it, `restore` to undo, all behind a setting. None are
+open now.

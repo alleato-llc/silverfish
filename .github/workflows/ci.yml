@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Least privilege: the job only reads code.
+permissions:
+  contents: read
+
+# A new push to the same ref supersedes the run in flight.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The gate from CLAUDE.md: format, lint, test. One job, because the three
+  # share a build.
+  rust:
+    name: fmt, clippy, test
+    # macOS, where silverfish is developed and where the rime GUI will run.
+    # Nothing here needs a sibling checkout yet: rime joins when the GUI
+    # crate does (PLAN.md, step 10), and the corpus never runs in CI.
+    runs-on: macos-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+
+      # Pinned, not "stable": clippy runs with -D warnings, and a new lint in
+      # a new release should be adopted on purpose, not break the build.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.99.1"
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace

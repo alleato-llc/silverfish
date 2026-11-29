@@ -1,0 +1,17 @@
+[package]
+name = "silverfish-core"
+description = "The silverfish engine: read, edit and write image metadata in JPEG, PNG, WebP and TIFF files."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# Container layer for JPEG, PNG and WebP (segments and chunks). TIFF files
+# are read by our own IFD layer instead.
+img-parts = "0.4"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[dev-dependencies]
+silverfish-fixtures = { workspace = true }
+proptest = "1"

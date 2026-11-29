@@ -1,0 +1,31 @@
+# silverfish: an image metadata editor for JPEG, PNG, WebP and TIFF.
+# One engine (silverfish-core) behind its frontends: the `silverfish` CLI now,
+# the TUI and the rime GUI as the build order reaches them (see PLAN.md).
+[workspace]
+resolver = "2"
+members = [
+    "crates/silverfish-core",
+    "crates/silverfish-cli",
+    "crates/silverfish-fixtures",
+]
+# The oracle links Adobe's C++ XMP toolkit and runs ExifTool. Kept out so a
+# normal `cargo test --workspace` never needs a C++ toolchain (PLAN.md).
+exclude = ["crates/silverfish-oracle"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+silverfish-core = { path = "crates/silverfish-core" }
+silverfish-fixtures = { path = "crates/silverfish-fixtures" }
+
+# Keep our own crates at opt-level 0 for fast rebuilds, but optimize every
+# dependency: the image codecs the fixtures use are very slow unoptimized.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = true
+codegen-units = 1

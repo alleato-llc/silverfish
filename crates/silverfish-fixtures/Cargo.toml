@@ -1,0 +1,18 @@
+[package]
+name = "silverfish-fixtures"
+description = "Test-only: images with known metadata, built without silverfish-core."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Must not depend on silverfish-core: a fixture built with the engine could
+# agree with the engine's bugs.
+[dependencies]
+# Pixels for the JPEG, PNG and WebP fixtures; TIFF files are written by hand.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff"] }
+crc32fast = "1"
+
+[dev-dependencies]
+# An independent EXIF reader, to prove the fixtures say what they claim.
+kamadak-exif = "0.6"
