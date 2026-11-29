@@ -190,10 +190,14 @@ fn render_detail(app: &App, frame: &mut Frame, area: Rect) {
                 "type {}, count {}",
                 entry.type_name, entry.count
             )));
-            lines.push(Line::from(format!(
-                "from {}, offset {}",
-                section.source, entry.offset
-            )));
+            // XMP is text in a packet: it has a source, not an offset.
+            lines.push(Line::from(
+                if section.ifd == silverfish_core::IfdKind::Xmp {
+                    format!("from {}", section.source)
+                } else {
+                    format!("from {}, offset {}", section.source, entry.offset)
+                },
+            ));
             lines.push(Line::from(""));
             let value: String = printable(&entry.display).chars().take(MAX_BYTES).collect();
             lines.push(Line::from(value));

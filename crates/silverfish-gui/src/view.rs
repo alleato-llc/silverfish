@@ -250,7 +250,12 @@ fn detail<'a>(app: &'a App, p: &Palette) -> Element<'a, Message> {
                 entry.count,
                 if entry.count == 1 { "item" } else { "items" }
             )),
-            caption(&format!("in {}, at offset {}", sec.source, entry.offset)),
+            // XMP is text in a packet: it has a source, not an offset.
+            caption(&if sec.ifd == silverfish_core::IfdKind::Xmp {
+                format!("in {}", sec.source)
+            } else {
+                format!("in {}, at offset {}", sec.source, entry.offset)
+            }),
             text(value).size(14).color(p.ink),
             actions,
         ]

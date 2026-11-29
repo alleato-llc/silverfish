@@ -1,0 +1,398 @@
+---
+import Layout from "../layouts/Layout.astro";
+
+// The single source for the repository URL. Update it here once it is published.
+const REPO = "https://github.com/alleato-llc/silverfish";
+
+const frontends = [
+  {
+    name: "silverfish",
+    badge: "command line",
+    body: "show, get, set, rm, strip, diff, restore and config. Results go to stdout and errors to stderr as one line, so it pipes, and show and get answer in JSON. Every edit takes --dry-run to see what would change, and --out to write a copy instead.",
+  },
+  {
+    name: "silverfish tui",
+    badge: "terminal",
+    body: "The files, each one's sections and tags, and a detail pane with the bytes, in the terminal. Edits wait, marked, until you save them; u undoes the last, / filters, r restores the original.",
+  },
+  {
+    name: "silverfish-gui",
+    badge: "desktop",
+    body: "A window with a preview of each file, its tags on EXIF, IPTC, XMP and Container tabs, and a card listing what you have changed but not saved. Drop files on it to open them. It follows the system's light or dark appearance.",
+  },
+];
+
+// Where each format keeps each kind of metadata, and what silverfish does
+// with it.
+const formatCols = ["EXIF", "IPTC", "XMP"];
+const formatRows = [
+  {
+    name: "JPEG",
+    cells: [
+      "Read and written (APP1)",
+      "Read and written (Photoshop APP13)",
+      "Read and written (APP1); Extended XMP read",
+    ],
+  },
+  {
+    name: "PNG",
+    cells: ["Read and written (eXIf)", "No standard place", "Read and written (iTXt)"],
+  },
+  {
+    name: "WebP",
+    cells: [
+      "Read and written (EXIF chunk)",
+      "No standard place",
+      "Read and written (XMP chunk)",
+    ],
+  },
+  {
+    name: "TIFF",
+    cells: [
+      "Read and written (the file's own IFDs)",
+      "Read and written (IFD0 tag 33723)",
+      "Read and written (IFD0 tag 700)",
+    ],
+  },
+];
+
+const safety = [
+  {
+    name: "Nothing already there moves",
+    badge: "in place",
+    body: "A new value that fits where the old one was is written there; one that does not is appended. Offsets other data relies on, a MakerNote's, a thumbnail's, a TIFF's strips and tiles, stay valid without silverfish having to understand them.",
+  },
+  {
+    name: "Every save is checked",
+    badge: "verified",
+    body: "Before anything is written, the edited file is read back: only the tags you named may differ, every other segment and chunk must be byte for byte the same, and the MakerNote, the thumbnail and the image data must be where they were.",
+  },
+  {
+    name: "The original is kept",
+    badge: ".bak",
+    body: "The first save keeps the file as name.bak, and a later save never replaces it. Restore puts it back. Writes are atomic: a crash leaves the old file or the new one, never half of one.",
+  },
+  {
+    name: "XMP is edited as text",
+    badge: "byte for byte",
+    body: "A packet is never laid out again. A changed value replaces its own bytes, a new property is added at the end, and every property you did not touch keeps every byte, which the save checks.",
+  },
+  {
+    name: "Edits wait until you save",
+    badge: "preview",
+    body: "In the window and the terminal, each edit is made and verified in memory as you enter it, so one that cannot be made is refused at once, in words, and nothing is written until you save.",
+  },
+  {
+    name: "Files are not trusted",
+    badge: "bounded",
+    body: "Every count and offset is checked before it is used, IFD loops are caught, XMP accepts no DTD, and the preview is decoded with its size capped and a deadline. A damaged section is reported on its own and does not stop the rest being read.",
+  },
+];
+
+const strips = [
+  {
+    name: "strip gps",
+    badge: "location",
+    body: "The GPS IFD, and the copies of it in XMP (exif:GPS...). Removed means removed: the bytes are zeroed or cut, not just unlinked.",
+  },
+  {
+    name: "strip serials",
+    badge: "identity",
+    body: "Body and lens serial numbers and owner names, from the EXIF and the XMP. If a Canon MakerNote still holds a serial, silverfish says so: it keeps MakerNotes byte for byte.",
+  },
+  {
+    name: "strip all",
+    badge: "everything",
+    body: "Every tag, keeping only what the image needs to look the same: a JPEG's JFIF, ICC and Adobe segments, a PNG's colour chunks, a TIFF's image tags.",
+  },
+];
+
+// Measured in this repository's own oracle tests, on its 27-file corpus of
+// real camera and phone images plus the generated fixtures.
+const oracles = [
+  {
+    name: "ExifTool",
+    badge: "read and write",
+    body: "Every EXIF value ExifTool reports in the corpus, silverfish reads the same, as it does 93 IPTC values and 868 XMP values. ExifTool reads every edit silverfish makes to the corpus with no new warnings, and the MakerNotes unchanged.",
+  },
+  {
+    name: "Adobe XMP Toolkit",
+    badge: "XMP",
+    body: "Adobe's own library agrees on 819 XMP values, and reads every XMP edit silverfish made to 26 files as asked, every other property as it was.",
+  },
+  {
+    name: "Randomized tests",
+    badge: "properties",
+    body: "Every parser is fed damaged and arbitrary input: nothing may panic, and what is written must read back. The window is tested and pinned to golden images, all rendered headless.",
+  },
+];
+
+const limits = [
+  "Canon is the one maker whose MakerNote is decoded, and it is read only. Every MakerNote is kept byte for byte; others show as one entry.",
+  "Changing Make or Model can make other tools misread a MakerNote, since they decode it by camera. silverfish says so when it happens.",
+  "Extended XMP (a JPEG packet over 64 KB) is read but not written, and an edit that would need to change it is refused.",
+  "XMP is set as whole properties or a structure's fields; single items of an array of structures are not.",
+  "PNG and WebP have no standard place for IPTC, so it is not written there; XMP carries the same fields.",
+  "No HEIC, AVIF or raw formats yet, and silverfish is not released: 0.1.0 is being prepared.",
+];
+---
+
+<Layout
+  title="silverfish: see and edit the metadata in JPEG, PNG, WebP and TIFF images"
+  description="An image metadata editor for JPEG, PNG, WebP and TIFF: EXIF, IPTC and XMP, edited in place without re-encoding a pixel, every save checked before it is written and the original kept. A command line, a terminal UI and a desktop window, sharing one engine."
+>
+  <section class="hero">
+    <div class="wrap">
+      <span class="eyebrow">Image metadata · JPEG, PNG, WebP, TIFF · Rust</span>
+      <h1>silverfish</h1>
+      <p class="tagline">See what a photo says. Change it without touching a pixel.</p>
+      <p class="lead">
+        A silverfish lives in old paper. This one reads what an image carries
+        besides its pixels: the EXIF a camera writes, the IPTC and XMP a photo
+        library adds, where it was taken and with which camera. It edits all
+        of it in place, checks every save before it writes it, and keeps the
+        original. One engine, with a command line, a terminal UI and a desktop
+        window on top.
+      </p>
+      <div class="cta">
+        <a class="btn primary" href={REPO}>View the source</a>
+        <a class="btn ghost" href={`${REPO}/blob/main/README.md`}>Read the docs</a>
+      </div>
+      <div class="shot-frame">
+        <img
+          class="shot-light"
+          src="/screenshots/tags-light.png"
+          width="1620"
+          height="1038"
+          alt="The silverfish window in the light appearance: a photo of a lake at dusk, its EXIF tags in a table (camera, exposure, GPS position), and a preview of the image."
+        />
+        <img
+          class="shot-dark"
+          src="/screenshots/tags-dark.png"
+          width="1620"
+          height="1038"
+          alt="The silverfish window in the dark appearance: a photo of a lake at dusk, its EXIF tags in a table (camera, exposure, GPS position), and a preview of the image."
+        />
+      </div>
+      <p class="shot-caption">The desktop window. The sample photograph and its metadata are made up.</p>
+    </div>
+  </section>
+
+  <section id="frontends">
+    <div class="wrap">
+      <h2>Three frontends, one engine</h2>
+      <p class="sub">
+        Every rule is in one library: what an edit means, whether it can be
+        made, how a file is saved. The frontends show what it says, so an
+        edit behaves the same from any of them.
+      </p>
+      <div class="grid">
+        {
+          frontends.map((f) => (
+            <div class="card">
+              <h3>
+                {f.name}
+                <span class="badge">{f.badge}</span>
+              </h3>
+              <p>{f.body}</p>
+            </div>
+          ))
+        }
+      </div>
+      <pre class="snippet mono" style="margin-top: 1.2rem;"><code>$ silverfish show lake.jpg
+lake.jpg: JPEG, 84336 bytes, 13 container items
+  SOI            2 bytes
+  APP0          18 bytes
+  APP1         332 bytes  Exif
+  APP1        3001 bytes  XMP
+  APP13        138 bytes  IPTC
+  ...
+GPS (4 entries, from APP1)
+  GPSLatitudeRef   N
+  GPSLatitude      46° 12' 30"
+  ...
+$ silverfish set lake.jpg "XMP-dc:title=Lake at dusk" "IPTC:Keywords=lake, dusk, sunset"
+$ silverfish get lake.jpg XMP-dc:title
+Lake at dusk</code></pre>
+      <h3 style="margin: 2rem 0 0.6rem; font-size: 1.05rem;">In the terminal</h3>
+      <pre class="terminal mono"><code><span class="hl">silverfish</span>  backups: on
+<span class="dim">┌Files─────────────────┐┌Tags──────────────────────────────────────────┐┌Detail──────────────────────────────┐
+│</span>lake.jpg              <span class="dim">││</span>TIFF (6)                                      <span class="dim">││</span>GPS:GPSLatitude                     <span class="dim">│
+│                      ││</span>  Make                         Example        <span class="dim">││</span>type RATIONAL, count 3              <span class="dim">│
+│                      ││</span>  Model                        Sample One     <span class="dim">││</span>from APP1, offset 92                <span class="dim">│
+│                      ││</span>  Artist                       Ana Ruiz       <span class="dim">││                                    │
+│                      ││</span>Exif (3)                                      <span class="dim">││</span>46° 12' 30"                         <span class="dim">│
+│                      ││</span>  ExposureTime                 1/250          <span class="dim">││                                    │
+│                      ││</span>  FNumber                      28/5           <span class="dim">││</span>0000  2e 00 00 00  ....             <span class="dim">│
+│                      ││</span>GPS (4)                                       <span class="dim">││</span>0004  01 00 00 00  ....             <span class="dim">│
+│                      ││</span>  GPSLatitudeRef               N              <span class="dim">││</span>0008  0c 00 00 00  ....             <span class="dim">│
+│                      ││</span><span class="hl">  GPSLatitude                  46° 12' 30"    </span><span class="dim">││</span>000c  01 00 00 00  ....             <span class="dim">│
+│                      ││</span>  GPSLongitudeRef              E              <span class="dim">││</span>0010  1e 00 00 00  ....             <span class="dim">│
+│                      ││</span>IPTC (5)                                      <span class="dim">││</span>0014  01 00 00 00  ....             <span class="dim">│
+│                      ││</span>  Keywords                     lake, dusk, sun<span class="dim">││                                    │
+│                      ││</span>  City                         Genève         <span class="dim">││                                    │
+└──────────────────────┘└──────────────────────────────────────────────┘└────────────────────────────────────┘</span>
+ ↑↓ tag   e edit   d remove   a add   / filter   x strip   u undo   w save   ? keys   q quit</code></pre>
+    </div>
+  </section>
+
+  <section id="formats">
+    <div class="wrap">
+      <h2>Four formats, three kinds of metadata</h2>
+      <p class="sub">
+        Each format keeps its metadata somewhere different. silverfish finds
+        it there, shows it with ExifTool's names, and writes it back where it
+        was, or where readers look for it when a file has none yet.
+      </p>
+      <div class="cmp-scroll">
+        <table class="cmp">
+          <thead>
+            <tr>
+              <th scope="col">Format</th>
+              {formatCols.map((c) => <th scope="col">{c}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {
+              formatRows.map((row) => (
+                <tr>
+                  <th scope="row">{row.name}</th>
+                  {row.cells.map((c) => (
+                    <td>{c}</td>
+                  ))}
+                </tr>
+              ))
+            }
+          </tbody>
+        </table>
+      </div>
+      <p class="fine">
+        <strong>EXIF</strong> includes the GPS, Interoperability and thumbnail
+        IFDs, and a Canon MakerNote's lens, serial numbers, firmware, owner and
+        camera settings, read out.{" "}
+        <strong>IPTC</strong> is written in the character set the file already
+        uses, with the IIM specification's lengths, and Photoshop's IPTC digest
+        is kept current.{" "}
+        <strong>XMP</strong> is shown by namespace, as ExifTool groups it, with
+        arrays, languages and structures as paths such as
+        <code>History[2]/action</code>. A PNG's packet is written uncompressed,
+        as the XMP specification asks.
+      </p>
+    </div>
+  </section>
+
+  <section id="safe">
+    <div class="wrap">
+      <h2>Edits that leave the rest alone</h2>
+      <p class="sub">
+        Laying a file's metadata out again on save risks losing or breaking
+        whatever the writer did not understand. silverfish changes what you
+        asked for and nothing else, and proves it before writing.
+      </p>
+      <div class="grid">
+        {
+          safety.map((s) => (
+            <div class="card">
+              <h3>
+                {s.name}
+                <span class="badge">{s.badge}</span>
+              </h3>
+              <p>{s.body}</p>
+            </div>
+          ))
+        }
+      </div>
+      <div class="shot-frame">
+        <img
+          class="shot-light"
+          src="/screenshots/edit-light.png"
+          width="1620"
+          height="1038"
+          loading="lazy"
+          alt="The silverfish window in the light appearance, on its XMP tab: the title has been changed, and a card lists the one unsaved change with Save, Undo and Discard."
+        />
+        <img
+          class="shot-dark"
+          src="/screenshots/edit-dark.png"
+          width="1620"
+          height="1038"
+          loading="lazy"
+          alt="The silverfish window in the dark appearance, on its XMP tab: the title has been changed, and a card lists the one unsaved change with Save, Undo and Discard."
+        />
+      </div>
+      <p class="shot-caption">An edit waiting to be saved, marked on the file, the tab and the row.</p>
+    </div>
+  </section>
+
+  <section id="privacy">
+    <div class="wrap">
+      <h2>Take out what a photo gives away</h2>
+      <p class="sub">
+        A photo can carry where it was taken, the serial number of the camera
+        that took it and the name of its owner, often twice: once in the EXIF
+        and again in the XMP. The strip presets reach both.
+      </p>
+      <div class="grid">
+        {
+          strips.map((s) => (
+            <div class="card">
+              <h3>
+                <code>{s.name}</code>
+                <span class="badge">{s.badge}</span>
+              </h3>
+              <p>{s.body}</p>
+            </div>
+          ))
+        }
+      </div>
+      <pre class="snippet mono" style="margin-top: 1.2rem;"><code>$ silverfish strip lake.jpg gps --dry-run
+- GPS:GPSLatitudeRef (was N)
+- GPS:GPSLatitude (was 46° 12' 30")
+- GPS:GPSLongitudeRef (was E)
+- GPS:GPSLongitude (was 6° 9' 0")
+Dry run: 4 changes to lake.jpg; nothing was written.</code></pre>
+    </div>
+  </section>
+
+  <section id="verified">
+    <div class="wrap">
+      <h2>Checked against the tools people trust</h2>
+      <p class="sub">
+        Reading metadata is easy to get almost right. silverfish is tested
+        against ExifTool and Adobe's XMP Toolkit, value by value, on real
+        camera and phone files as well as generated ones.
+      </p>
+      <div class="grid">
+        {
+          oracles.map((o) => (
+            <div class="card">
+              <h3>
+                {o.name}
+                <span class="badge">{o.badge}</span>
+              </h3>
+              <p>{o.body}</p>
+            </div>
+          ))
+        }
+      </div>
+      <p class="fine">
+        Where an oracle departs from the file, the tests say so rather than
+        follow it: ExifTool converts some values for display, and Adobe's
+        toolkit drops empty items and reads a few character references
+        differently. Each case is written down in the test with its reason.
+      </p>
+    </div>
+  </section>
+
+  <section id="limits">
+    <div class="wrap">
+      <h2>What it does not do</h2>
+      <ul class="limits">
+        {limits.map((l) => <li>{l}</li>)}
+      </ul>
+      <h3 style="margin: 2rem 0 0.6rem; font-size: 1.05rem;">Build it</h3>
+      <pre class="snippet mono"><code>cargo build --release -p silverfish-cli   # target/release/silverfish
+cargo build --release -p silverfish-gui   # needs ../rime beside the repository</code></pre>
+    </div>
+  </section>
+</Layout>
