@@ -28,6 +28,10 @@ What changed in each release of silverfish. The format follows
   `--no-backup` for one run) turns this off.
 - `get FILE TAG` prints one value; `diff A B` shows how two files' metadata
   differ.
+- PNG and WebP files are edited like JPEG: the EXIF chunk is replaced where
+  it is, or added after IHDR (PNG) or after the image data (WebP); a simple
+  WebP gains a VP8X header with its size and alpha flag. `strip all` keeps
+  the chunks a decoder needs and removes the rest.
 - Canon MakerNotes are read: `show` lists a `Canon` section (image type,
   firmware, owner, serial numbers, lens model) and `Canon camera settings`
   (18 settings as Canon's codes), and `get Canon:LensModel` reads one. They

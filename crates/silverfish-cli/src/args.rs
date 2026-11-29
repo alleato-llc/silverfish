@@ -73,7 +73,7 @@ pub struct SaveArgs {
 
 #[derive(Args)]
 pub struct SetArgs {
-    /// The image (JPEG, for now).
+    /// The image: JPEG, PNG or WebP (TIFF files are read, not yet edited).
     pub file: PathBuf,
     /// TAG=VALUE, one or more.
     #[arg(required = true, value_name = "TAG=VALUE")]
@@ -84,7 +84,7 @@ pub struct SetArgs {
 
 #[derive(Args)]
 pub struct RmArgs {
-    /// The image (JPEG, for now).
+    /// The image: JPEG, PNG or WebP (TIFF files are read, not yet edited).
     pub file: PathBuf,
     /// Tags to remove, one or more.
     #[arg(required = true, value_name = "TAG")]
@@ -95,7 +95,7 @@ pub struct RmArgs {
 
 #[derive(Args)]
 pub struct StripArgs {
-    /// The image (JPEG, for now).
+    /// The image: JPEG, PNG or WebP (TIFF files are read, not yet edited).
     pub file: PathBuf,
     /// gps: where the photo was taken. serials: CameraOwnerName,
     /// BodySerialNumber, LensSerialNumber (MakerNotes can hold serials too).

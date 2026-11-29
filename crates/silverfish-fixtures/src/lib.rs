@@ -214,6 +214,44 @@ pub fn plain(kind: Kind) -> Vec<u8> {
     }
 }
 
+/// A simple (VP8L) WebP with real transparency: its alpha-used bit is set,
+/// so a VP8X header made for it must flag alpha.
+pub fn webp_with_alpha() -> Vec<u8> {
+    let img = image::RgbaImage::from_fn(SIZE.0, SIZE.1, |x, y| {
+        image::Rgba([
+            (x * 8) as u8,
+            (y * 10) as u8,
+            128,
+            if x < 16 { 255 } else { 96 },
+        ])
+    });
+    let mut out = Cursor::new(Vec::new());
+    img.write_to(&mut out, ImageFormat::WebP)
+        .expect("encoding a small image");
+    out.into_inner()
+}
+
+/// A PNG carrying [`KNOWN`] as EXIF plus `extra` chunks (type, data),
+/// placed before the image data as ancillary chunks usually are: text,
+/// time, a colour profile, a private chunk, whatever a test needs.
+pub fn png_with_chunks(order: Order, extra: &[([u8; 4], &[u8])]) -> Vec<u8> {
+    let png = with_exif(Kind::Png, order);
+    let mut at = 8;
+    while &png[at + 4..at + 8] != b"IDAT" {
+        let len = u32::from_be_bytes(png[at..at + 4].try_into().unwrap()) as usize;
+        at += 12 + len;
+    }
+    let mut chunks = Vec::new();
+    for (kind, data) in extra {
+        let mut body = kind.to_vec();
+        body.extend(*data);
+        chunks.extend((data.len() as u32).to_be_bytes());
+        chunks.extend(&body);
+        chunks.extend(crc32fast::hash(&body).to_be_bytes());
+    }
+    [&png[..at], &chunks, &png[at..]].concat()
+}
+
 /// The pixels of every fixture: a gradient, so a decoder that gets the
 /// layout wrong gives a visibly different image.
 pub fn pixels() -> RgbImage {

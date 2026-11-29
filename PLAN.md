@@ -289,7 +289,13 @@ Each step has an exit criterion; the next starts only when it holds.
    ends text at its first NUL; silverfish does the same.
 5. **PNG and WebP** through img-parts (eXIf, iTXt XMP; WebP `EXIF` and
    `XMP ` chunks, VP8X flags). Exit: the round-trip and verify tests pass for
-   both.
+   both. **Done.** Chunk placement and the VP8X header are silverfish's own:
+   img-parts' `set_exif` moves PNG's eXIf, appends WebP's EXIF after XMP,
+   and leaves a simple WebP invalid when it cannot read its size. Verify
+   also checks the VP8X header: only its EXIF and XMP flags may change, and
+   a new one must give the image's size. ExifTool reads every edited corpus
+   PNG and WebP, and EXIF added to a simple WebP (with alpha too) and a
+   plain PNG, without warnings.
 6. **TIFF files** on our own IFD layer. Exit: the same, plus strip and tile
    offsets unchanged after every edit.
 7. **IPTC read and write, XMP read.** Exit: values match ExifTool's JSON.
