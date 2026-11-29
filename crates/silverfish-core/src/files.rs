@@ -211,6 +211,13 @@ pub fn preview_with(source: &dyn Source, path: &Path, specs: &[EditSpec]) -> Res
     })
 }
 
+/// A preview of the image at `path`, decoded with a deadline (see
+/// [`crate::preview`]).
+pub fn picture_with(source: &dyn Source, path: &Path) -> Result<crate::preview::Picture> {
+    let bytes = source.read(path).map_err(|e| with_path(e, path))?;
+    crate::preview::picture(&bytes, Some(crate::preview::DEADLINE))
+}
+
 /// Whether `path` has a backup that `restore` would put back.
 pub fn has_backup_with(sink: &dyn Sink, path: &Path) -> bool {
     sink.exists(&backup_path(path))

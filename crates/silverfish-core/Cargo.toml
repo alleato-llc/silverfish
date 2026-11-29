@@ -13,6 +13,9 @@ img-parts = "0.4"
 md-5 = "0.10"
 # XMP packets are XML; a PNG may compress its XMP with zlib.
 quick-xml = "0.38"
+# Decoding a preview of the image for the window (preview.rs). Metadata
+# never goes through it: it only draws pixels.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff"] }
 miniz_oxide = "0.8"
 # Random names for the temporary files behind atomic writes.
 rand = "0.8"
@@ -28,5 +31,3 @@ kamadak-exif = "0.6"
 # Reading ExifTool's JSON in the oracle comparison.
 serde_json = "1"
 tempfile = "3"
-# Decoding the pixels, to prove an edit left the image alone.
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff"] }

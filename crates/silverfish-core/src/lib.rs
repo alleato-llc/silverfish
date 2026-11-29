@@ -24,6 +24,7 @@ pub mod format;
 pub mod iptc;
 pub mod makernote;
 mod photoshop;
+pub mod preview;
 pub mod report;
 pub mod settings;
 pub mod storage;

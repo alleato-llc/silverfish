@@ -232,8 +232,14 @@ All three call the same core services and show `report`'s sentences.
   verified", plus a "Restore original" action, shown when the file has a
   `.bak` and confirmed in a `dialog`. `App::step` is a pure transition
   returning effects; tests drive it and `iced_test`'s simulator, typing and
-  clicking by label as katydid's `tests/gui.rs` does. A `SILVERFISH_SHOT`
-  harness captures the window for review.
+  clicking by label as katydid's `tests/gui.rs` does. Everything is checked
+  headless, as rime checks itself: tests, golden images and the
+  `SILVERFISH_SHOT` review capture all render through `iced_test`'s
+  simulator with the tiny-skia software renderer, so no window opens, no
+  GPU or screen-recording permission is needed, and a `text_editor`'s text
+  shows (a `window::screenshot` capture drops it). For that to be the whole
+  truth, the GUI draws everything itself: no native window material or
+  custom title bar, which only a real window would show.
 
 ## Build order
 
@@ -352,6 +358,22 @@ Each step has an exit criterion; the next starts only when it holds.
    set back changes nothing). 8 tests drive it by keys and check the files
    on disk.
 10. **GUI** on rime, with the backup setting in its settings pane.
+    Verified headless (tests, goldens and review captures through
+    `iced_test`'s simulator), with no native window chrome. **Done:**
+    `silverfish-gui`, the file list, segmented EXIF/IPTC/XMP/Container
+    tabs over a rime `table` with a filter, the detail card with the hex
+    view, edit/add/strip forms, the unsaved-changes card, confirmations for
+    Restore original and Discard, and the settings pane (backup, persisted;
+    appearance), and the preview, as the decisions table has it:
+    `preview.rs` in the core decodes with the `image` crate, its size and
+    memory capped before decoding and on a thread with a deadline (a decoder
+    that overruns is abandoned), turned by the EXIF orientation and scaled
+    to 640 a side; the window decodes off its own thread (`Effect::Decode`)
+    and shows it in rime's `image_view`. 9 session tests and 5 golden
+    images, all headless. Found on the way: `iced_test` takes the GPU when
+    one is there, so the helper forces the software renderer, or goldens
+    would depend on the driver; and `image_view` left to fill its box drew
+    a small image past it, over the title, so it gets an exact fitted size.
 11. **Release 0.1.0:** a corpus run on Javier's machine, README,
     CHANGELOG, the agent skill.
 

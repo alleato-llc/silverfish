@@ -19,14 +19,24 @@ jobs:
   # share a build.
   rust:
     name: fmt, clippy, test
-    # macOS, where silverfish is developed and where the rime GUI will run.
-    # Nothing here needs a sibling checkout yet: rime joins when the GUI
-    # crate does (PLAN.md, step 10), and the corpus never runs in CI.
+    # macOS, where silverfish is developed and the GUI's golden images were
+    # drawn. The corpus never runs in CI.
     runs-on: macos-latest
     env:
       CARGO_TERM_COLOR: always
+      # The GUI is checked headless: iced's software renderer, never the
+      # runner's GPU (the tests set this too).
+      ICED_TEST_BACKEND: tiny-skia
     steps:
+      # The GUI depends on rime by relative path (../rime), so the two are
+      # checked out side by side, as they sit on a development machine.
       - uses: actions/checkout@v4
+        with:
+          path: silverfish
+      - uses: actions/checkout@v4
+        with:
+          repository: alleato-llc/rime
+          path: rime
 
       # Pinned, not "stable": clippy runs with -D warnings, and a new lint in
       # a new release should be adopted on purpose, not break the build.
@@ -36,12 +46,17 @@ jobs:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: silverfish
 
       - name: Format
+        working-directory: silverfish
         run: cargo fmt --all --check
 
       - name: Clippy
+        working-directory: silverfish
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Test
+        working-directory: silverfish
         run: cargo test --workspace
