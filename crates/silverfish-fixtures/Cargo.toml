@@ -12,7 +12,10 @@ publish = false
 # Pixels for the JPEG, PNG and WebP fixtures; TIFF files are written by hand.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff"] }
 crc32fast = "1"
+# Corpus files are checked against the SHA-256 in their manifest.
+sha2 = "0.11"
 
 [dev-dependencies]
 # An independent EXIF reader, to prove the fixtures say what they claim.
 kamadak-exif = "0.6"
+tempfile = "3"

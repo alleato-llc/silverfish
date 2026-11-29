@@ -105,3 +105,52 @@ fn a_usage_error_is_status_2() {
     assert!(help.status.success());
     assert!(text(&help.stdout).contains("show"));
 }
+
+#[test]
+fn show_prints_the_exif_by_section() {
+    let dir = workdir();
+    let out = run(dir.path(), &["show", "photo.jpg"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    for expected in [
+        "TIFF (5 entries, from APP1)",
+        "Exif (4 entries, from APP1)",
+        "GPS (5 entries, from APP1)",
+    ] {
+        assert!(
+            stdout.lines().any(|l| l == expected),
+            "{expected}\n{stdout}"
+        );
+    }
+    let make = stdout
+        .lines()
+        .find(|l| l.trim_start().starts_with("Make "))
+        .unwrap();
+    assert!(make.ends_with("Canon"), "{make}");
+}
+
+#[test]
+fn show_json_carries_typed_values_and_their_offsets() {
+    let dir = workdir();
+    let out = run(dir.path(), &["show", "photo.tiff", "--json"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let sections = json["sections"].as_array().unwrap();
+    assert_eq!(sections[0]["name"], "TIFF");
+    assert_eq!(sections[0]["source"], "file");
+    let gps = sections.iter().find(|s| s["name"] == "GPS").unwrap();
+    let latitude = gps["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "GPSLatitude")
+        .unwrap();
+    assert_eq!(latitude["type"], "RATIONAL");
+    assert_eq!(latitude["count"], 3);
+    assert_eq!(latitude["value"]["type"], "rational");
+    assert_eq!(latitude["value"]["values"][0], serde_json::json!([40, 1]));
+    assert_eq!(latitude["display"], "40\u{b0} 44' 54.82\"");
+    assert!(latitude["offset"].as_u64().unwrap() > 0);
+    // A file with nothing wrong has no `problems` key at all.
+    assert!(json.get("problems").is_none());
+}

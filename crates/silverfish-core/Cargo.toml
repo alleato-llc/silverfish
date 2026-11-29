@@ -15,3 +15,9 @@ thiserror = "2"
 [dev-dependencies]
 silverfish-fixtures = { workspace = true }
 proptest = "1"
+# An independent EXIF reader: every value silverfish reads is checked
+# against it until ExifTool joins as the oracle.
+kamadak-exif = "0.6"
+# Reading ExifTool's JSON in the oracle comparison.
+serde_json = "1"
+tempfile = "3"

@@ -1,0 +1,254 @@
+//! The TIFF/IFD layer: a TIFF-structured block, as EXIF stores it and as a
+//! TIFF file is.
+//!
+//! The block is untrusted. Every count and offset is checked against its
+//! length before it is used, the IFDs reachable from IFD0 are visited at most
+//! once each (a block can point back at itself), and their number is capped.
+//! What cannot be read is recorded as a problem and skipped; the rest of the
+//! block is still read, because one bad entry should not hide a whole file.
+
+use std::collections::HashSet;
+
+use serde::Serialize;
+
+use crate::error::{Error, Result};
+use crate::value::unit_size;
+
+/// Which IFD this is, which decides how its tags are named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+pub enum IfdKind {
+    /// The first IFD: the primary image's TIFF tags.
+    Ifd0,
+    /// The IFD after IFD0 in the chain: a thumbnail in EXIF, the second
+    /// image in a TIFF file.
+    Ifd1,
+    /// The Exif IFD, from IFD0's tag 0x8769.
+    Exif,
+    /// The GPS IFD, from IFD0's tag 0x8825.
+    Gps,
+    /// The Interoperability IFD, from the Exif IFD's tag 0xA005.
+    Interop,
+}
+
+/// Tags whose value is the offset of another IFD, and which IFD it is.
+pub const POINTERS: [(IfdKind, u16, IfdKind); 3] = [
+    (IfdKind::Ifd0, 0x8769, IfdKind::Exif),
+    (IfdKind::Ifd0, 0x8825, IfdKind::Gps),
+    (IfdKind::Exif, 0xA005, IfdKind::Interop),
+];
+
+/// More IFDs than this in one block is not a real file.
+const MAX_IFDS: usize = 16;
+
+/// One entry as stored: where its value is and its bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawEntry {
+    /// The tag.
+    pub tag: u16,
+    /// The TIFF type code as stored.
+    pub type_code: u16,
+    /// The number of items.
+    pub count: u32,
+    /// Where the value's bytes start in the block: inside the entry itself
+    /// when they fit in four bytes, elsewhere when they do not.
+    pub value_offset: u32,
+    /// Whether the value sits in the entry's own value field.
+    pub inline: bool,
+    /// The value's bytes, exactly as stored (for an unknown type, the four
+    /// bytes of the value field).
+    pub bytes: Vec<u8>,
+}
+
+/// One IFD as stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ifd {
+    /// Which IFD.
+    pub kind: IfdKind,
+    /// Where it starts in the block.
+    pub offset: u32,
+    /// Its entries, in stored order.
+    pub entries: Vec<RawEntry>,
+    /// The offset of the next IFD in the chain, 0 for none.
+    pub next: u32,
+}
+
+/// A parsed TIFF-structured block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tiff {
+    /// `II` (true) or `MM` (false).
+    pub little: bool,
+    /// The IFDs that could be read, in the order they were reached.
+    pub ifds: Vec<Ifd>,
+    /// What could not be read, in words.
+    pub problems: Vec<String>,
+}
+
+/// Parse a TIFF-structured block. Only a header that is not TIFF at all is
+/// an error; anything wrong past it is a problem in the result.
+pub fn parse(block: &[u8]) -> Result<Tiff> {
+    let little = match block.get(..4) {
+        Some(b"II*\0") => true,
+        Some(b"MM\0*") => false,
+        _ => return Err(Error::Malformed("not a TIFF header".into())),
+    };
+    let reader = Reader { block, little };
+    let first = reader
+        .u32(4)
+        .ok_or_else(|| Error::Malformed("TIFF header is truncated".into()))?;
+
+    let mut tiff = Tiff {
+        little,
+        ifds: Vec::new(),
+        problems: Vec::new(),
+    };
+    let mut visited = HashSet::new();
+    let mut queue = vec![(IfdKind::Ifd0, first)];
+    while let Some((kind, offset)) = queue.pop() {
+        if tiff.ifds.len() >= MAX_IFDS {
+            tiff.problems
+                .push(format!("more than {MAX_IFDS} IFDs; the rest were not read"));
+            break;
+        }
+        if !visited.insert(offset) {
+            tiff.problems.push(format!(
+                "{kind:?} at offset {offset} was already read; the block points back at itself"
+            ));
+            continue;
+        }
+        let Some(ifd) = reader.ifd(kind, offset, &mut tiff.problems) else {
+            continue;
+        };
+        // Follow the pointers this IFD holds, then its chain. Pushed in
+        // reverse so they are read in the order listed.
+        let mut next = Vec::new();
+        if kind == IfdKind::Ifd0 && ifd.next != 0 {
+            next.push((IfdKind::Ifd1, ifd.next));
+        }
+        for (from, tag, to) in POINTERS {
+            if from != kind {
+                continue;
+            }
+            if let Some(entry) = ifd.entries.iter().find(|e| e.tag == tag) {
+                match reader.pointer(entry) {
+                    Some(at) => next.push((to, at)),
+                    None => tiff.problems.push(format!(
+                        "{kind:?} tag 0x{tag:04X} is not a usable IFD offset"
+                    )),
+                }
+            }
+        }
+        tiff.ifds.push(ifd);
+        queue.extend(next.into_iter().rev());
+    }
+    Ok(tiff)
+}
+
+struct Reader<'a> {
+    block: &'a [u8],
+    little: bool,
+}
+
+impl Reader<'_> {
+    fn bytes(&self, at: u64, len: u64) -> Option<&[u8]> {
+        let end = at.checked_add(len)?;
+        if end > self.block.len() as u64 {
+            return None;
+        }
+        Some(&self.block[at as usize..end as usize])
+    }
+
+    fn u16(&self, at: u64) -> Option<u16> {
+        let b: [u8; 2] = self.bytes(at, 2)?.try_into().ok()?;
+        Some(if self.little {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        })
+    }
+
+    fn u32(&self, at: u64) -> Option<u32> {
+        let b: [u8; 4] = self.bytes(at, 4)?.try_into().ok()?;
+        Some(if self.little {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        })
+    }
+
+    fn ifd(&self, kind: IfdKind, offset: u32, problems: &mut Vec<String>) -> Option<Ifd> {
+        let at = u64::from(offset);
+        let Some(count) = self.u16(at) else {
+            problems.push(format!("{kind:?} at offset {offset} is outside the block"));
+            return None;
+        };
+        // The whole entry table must be there before any of it is read.
+        let table = 12 * u64::from(count);
+        if self.bytes(at + 2, table).is_none() {
+            problems.push(format!(
+                "{kind:?} at offset {offset} claims {count} entries, more than the block holds"
+            ));
+            return None;
+        }
+        let mut entries = Vec::with_capacity(usize::from(count));
+        for i in 0..u64::from(count) {
+            let pos = at + 2 + 12 * i;
+            let (tag, type_code, n) = (
+                self.u16(pos).unwrap(),
+                self.u16(pos + 2).unwrap(),
+                self.u32(pos + 4).unwrap(),
+            );
+            let field = pos + 8;
+            let Some(unit) = unit_size(type_code) else {
+                entries.push(RawEntry {
+                    tag,
+                    type_code,
+                    count: n,
+                    value_offset: field as u32,
+                    inline: true,
+                    bytes: self.bytes(field, 4).unwrap().to_vec(),
+                });
+                continue;
+            };
+            let size = unit * u64::from(n);
+            let (value_offset, inline) = if size <= 4 {
+                (field, true)
+            } else {
+                (u64::from(self.u32(field).unwrap()), false)
+            };
+            match self.bytes(value_offset, size) {
+                Some(bytes) => entries.push(RawEntry {
+                    tag,
+                    type_code,
+                    count: n,
+                    value_offset: value_offset as u32,
+                    inline,
+                    bytes: bytes.to_vec(),
+                }),
+                None => problems.push(format!(
+                    "{kind:?} tag 0x{tag:04X}: its {size}-byte value lies outside the block"
+                )),
+            }
+        }
+        // A missing next-IFD offset ends the chain rather than the IFD.
+        let next = self.u32(at + 2 + table).unwrap_or(0);
+        Some(Ifd {
+            kind,
+            offset,
+            entries,
+            next,
+        })
+    }
+
+    /// The IFD offset an entry holds, if it holds exactly one.
+    fn pointer(&self, entry: &RawEntry) -> Option<u32> {
+        if entry.count != 1 || !matches!(entry.type_code, 4 | 13) {
+            return None;
+        }
+        let b: [u8; 4] = entry.bytes.as_slice().try_into().ok()?;
+        Some(if self.little {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        })
+    }
+}

@@ -244,11 +244,18 @@ Each step has an exit criterion; the next starts only when it holds.
    Exit: the gate green on `show`. CI checks rime out only once the GUI
    crate exists (step 10); until then nothing depends on it.
 2. **Core on JPEG:** img-parts plus our IFD model and EXIF/GPS tables;
-   `show`. Known risk, from step 1: img-parts skips stray bytes between
-   JPEG segments and markers without a length (fill bytes, `TEM`), so a
-   file with such padding may not re-encode byte for byte. If the corpus
-   shows it, keep the original bytes of untouched segments, or parse JPEG
-   ourselves. Exit: no-op round trip byte-identical on fixtures and corpus
+   `show`. **Done**, reading all four formats' EXIF, since they share the
+   IFD layer. Exit met on 27 corpus files and the fixtures: every no-op
+   round trip is byte-identical, and ExifTool agrees on every EXIF value
+   (`tests/exiftool.rs`, which reproduces ExifTool's own conversions, such
+   as APEX to f-number, and skips when ExifTool is not installed).
+   The img-parts risk noted in step 1 is real: with a JPEG's SOS marker
+   damaged, img-parts skips the whole scan as stray bytes, and a rebuilt
+   file would lose its image. `write_unchanged` therefore compares its
+   output with its input and refuses when they differ, and `read` reports
+   bytes no segment accounts for. If the corpus shows real files with
+   padding between segments, keep untouched segments' original bytes, or
+   parse JPEG ourselves. Exit: no-op round trip byte-identical on fixtures and corpus
    JPEGs; values match ExifTool's JSON.
 3. **Edit ops, saving and CLI:** `get`, `set`, `rm`, `strip`, `diff`,
    `--dry-run`, the `.bak` save, `restore` and the `backup` setting. Exit:
@@ -256,7 +263,11 @@ Each step has an exit criterion; the next starts only when it holds.
    warnings, and the `.bak` matches the original byte for byte.
 4. **Canon MakerNotes** behind the `MakerNote` trait. Exit: an edit that
    moves the EXIF block keeps every Canon MakerNote value readable by
-   ExifTool, on the corpus's Canon files.
+   ExifTool, on the corpus's Canon files. The Commons corpus has only one
+   Canon MakerNote (EOS 7D Mark II); Commons uploads usually pass through
+   software that drops them. Javier's EOS R and R5 Mark II files will add
+   more. Those bodies' raw files are CR3, an ISOBMFF format silverfish does
+   not read in v1, so their in-camera JPEGs are what step 4 needs.
 5. **PNG and WebP** through img-parts (eXIf, iTXt XMP; WebP `EXIF` and
    `XMP ` chunks, VP8X flags). Exit: the round-trip and verify tests pass for
    both.
@@ -276,7 +287,8 @@ The writer is the risky part: a bad write silently damages someone's photo.
 
 - **Generated fixtures** (`silverfish-fixtures`): every format with known
   EXIF, GPS, IPTC and XMP, built in code. These run in every `cargo test`.
-- **Corpus** (`../silverfish-corpus`, local only): photos from several
+- **Corpus** (`../silverfish-corpus`, local only, read through
+  `CorpusLoader` over a generic `BlobStore`, so it can move to S3): photos from several
   cameras and phones, Canon bodies for the MakerNote work, files saved by
   editing software, katydid-made files, and truncated or corrupt files.
   Only files Javier has the rights to.
