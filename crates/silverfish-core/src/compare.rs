@@ -32,6 +32,8 @@ fn rank(ifd: IfdKind) -> u8 {
         IfdKind::Interop => 3,
         IfdKind::Ifd1 => 4,
         IfdKind::MakerNote => 5,
+        IfdKind::Iptc => 6,
+        IfdKind::Xmp => 7,
     }
 }
 
@@ -41,8 +43,9 @@ pub(crate) fn entries(doc: &MetadataDoc) -> BTreeMap<(u8, u16), (IfdKind, &Entry
         .iter()
         .flat_map(|s| s.entries.iter().map(move |e| (s.ifd, e)))
         // A MakerNote's values are read from its bytes, which the Exif
-        // entry already compares; and they are never edited.
-        .filter(|(ifd, _)| *ifd != IfdKind::MakerNote)
+        // entry already compares; and they are never edited. XMP
+        // properties are named, not numbered: compared on their own.
+        .filter(|(ifd, _)| !matches!(ifd, IfdKind::MakerNote | IfdKind::Xmp))
         .filter(|(ifd, e)| {
             !TagRef {
                 ifd: *ifd,
@@ -81,6 +84,41 @@ pub fn diff(a: &MetadataDoc, b: &MetadataDoc) -> Vec<Change> {
             })
         })
         .collect();
+
+    // XMP properties, by section and path.
+    let xmp = |doc: &MetadataDoc| -> Vec<(String, String, String)> {
+        doc.sections
+            .iter()
+            .filter(|s| s.ifd == IfdKind::Xmp)
+            .flat_map(|s| {
+                s.entries
+                    .iter()
+                    .map(move |e| (s.name.clone(), e.name.clone(), e.display.clone()))
+            })
+            .collect()
+    };
+    let (xa, xb) = (xmp(a), xmp(b));
+    let find = |list: &[(String, String, String)], s: &str, n: &str| {
+        list.iter()
+            .find(|(ls, ln, _)| ls == s && ln == n)
+            .map(|(_, _, d)| d.clone())
+    };
+    let mut seen = Vec::new();
+    for (section, name, _) in xa.iter().chain(&xb) {
+        if seen.contains(&(section, name)) {
+            continue;
+        }
+        seen.push((section, name));
+        let (before, after) = (find(&xa, section, name), find(&xb, section, name));
+        if before != after {
+            changes.push(Change {
+                section: section.clone(),
+                name: name.clone(),
+                before,
+                after,
+            });
+        }
+    }
 
     // Metadata the container holds outside the EXIF: XMP, IPTC, ICC, text.
     let carried = |doc: &MetadataDoc| -> Vec<(String, String)> {

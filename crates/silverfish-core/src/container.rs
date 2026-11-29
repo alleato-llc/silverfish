@@ -13,6 +13,7 @@ use serde::Serialize;
 
 use crate::error::{Error, Result};
 use crate::format::Format;
+use crate::photoshop;
 
 /// One segment or chunk of a file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -415,9 +416,15 @@ pub(crate) fn webp_vp8x(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
 
 /// Every segment or chunk of `bytes` as written, apart from the EXIF one
 /// (and a WebP's VP8X header, which is checked on its own), and with
-/// `strip`, apart from what `strip all` removes: what an edit must leave
-/// byte for byte.
-pub(crate) fn untouched(format: Format, bytes: &[u8], strip: bool) -> Result<Vec<Vec<u8>>> {
+/// `strip`, apart from what `strip all` removes, and with `iptc`, apart from
+/// a JPEG's Photoshop APP13 (whose other resources are checked on their
+/// own): what an edit must leave byte for byte.
+pub(crate) fn untouched(
+    format: Format,
+    bytes: &[u8],
+    strip: bool,
+    iptc: bool,
+) -> Result<Vec<Vec<u8>>> {
     let owned = Bytes::copy_from_slice(bytes);
     let malformed = |e: img_parts::Error| Error::Malformed(format!("{format}: {e}"));
     Ok(match format {
@@ -426,6 +433,9 @@ pub(crate) fn untouched(format: Format, bytes: &[u8], strip: bool) -> Result<Vec
             .segments()
             .iter()
             .filter(|s| !(s.marker() == 0xE1 && s.contents().starts_with(EXIF_HEADER)))
+            .filter(|s| {
+                !(iptc && s.marker() == 0xED && s.contents().starts_with(photoshop::HEADER))
+            })
             .filter(|s| !strip || kept_by_strip_all(s.marker()))
             .map(|s| s.clone().encoder().bytes().to_vec())
             .collect(),
@@ -585,5 +595,356 @@ fn webp_holds(id: [u8; 4]) -> Option<&'static str> {
         b"XMP " => Some("XMP"),
         b"ICCP" => Some("ICC"),
         _ => None,
+    }
+}
+
+/// A file's IPTC block: where it was found, its bytes (none when the
+/// resources holding it could not be read), and what got in the way.
+pub(crate) struct IptcBlock {
+    pub source: String,
+    pub bytes: Option<Vec<u8>>,
+    pub problems: Vec<String>,
+}
+
+/// The Photoshop APP13 segments of a JPEG, as their resources' bytes after
+/// the header.
+fn jpeg_photoshop(bytes: &[u8]) -> Result<Vec<Bytes>> {
+    let jpeg = Jpeg::from_bytes(Bytes::copy_from_slice(bytes))
+        .map_err(|e| Error::Malformed(format!("JPEG: {e}")))?;
+    Ok(jpeg
+        .segments()
+        .iter()
+        .filter(|s| s.marker() == 0xED && s.contents().starts_with(photoshop::HEADER))
+        .map(|s| s.contents().slice(photoshop::HEADER.len()..))
+        .collect())
+}
+
+/// A JPEG's IPTC, from the IPTC resource of its Photoshop APP13. Only one
+/// such segment is read; a file with more is read from the first and
+/// reported, since its resources may be split across them.
+pub(crate) fn jpeg_iptc(bytes: &[u8]) -> Result<Option<IptcBlock>> {
+    let segments = jpeg_photoshop(bytes)?;
+    let Some(first) = segments.first() else {
+        return Ok(None);
+    };
+    let mut problems = Vec::new();
+    if segments.len() > 1 {
+        problems.push(format!(
+            "the Photoshop resources are split across {} APP13 segments; only the first is read, and the IPTC is not edited",
+            segments.len()
+        ));
+    }
+    let bytes = match photoshop::parse(first) {
+        Ok(resources) => {
+            let iptc = resources.iter().find(|r| r.id == photoshop::IPTC);
+            if iptc.is_none() && problems.is_empty() {
+                return Ok(None);
+            }
+            iptc.map(|r| r.data().to_vec())
+        }
+        Err(why) => {
+            problems.push(why);
+            None
+        }
+    };
+    Ok(Some(IptcBlock {
+        source: "APP13".into(),
+        bytes,
+        problems,
+    }))
+}
+
+/// `bytes`, a JPEG, with its IPTC replaced by `iptc` (removed when `None`).
+/// The other Photoshop resources are kept byte for byte and in order. The
+/// IPTC digest is kept true: updated when it matched the old IPTC, removed
+/// with the IPTC, and left alone when it already did not match (it then
+/// says what it said before, that another tool changed the IPTC). A file
+/// without a Photoshop APP13 gains one after its APP0 to APP12 segments.
+pub(crate) fn jpeg_with_iptc(bytes: &[u8], iptc: Option<&[u8]>) -> Result<Vec<u8>> {
+    use img_parts::jpeg::JpegSegment;
+    let mut jpeg = Jpeg::from_bytes(Bytes::copy_from_slice(bytes))
+        .map_err(|e| Error::Malformed(format!("JPEG: {e}")))?;
+    let segments = jpeg.segments_mut();
+    let is_photoshop =
+        |s: &JpegSegment| s.marker() == 0xED && s.contents().starts_with(photoshop::HEADER);
+    let found: Vec<usize> = (0..segments.len())
+        .filter(|&i| is_photoshop(&segments[i]))
+        .collect();
+    if found.len() > 1 {
+        return Err(Error::InvalidEdit(
+            "the Photoshop resources are split across APP13 segments; silverfish does not edit their IPTC".into(),
+        ));
+    }
+    let mut resources = match found.first() {
+        Some(&i) => photoshop::parse(&segments[i].contents()[photoshop::HEADER.len()..])
+            .map_err(|why| Error::InvalidEdit(format!("APP13: {why}")))?,
+        None => Vec::new(),
+    };
+    let old = resources
+        .iter()
+        .find(|r| r.id == photoshop::IPTC)
+        .map(|r| r.data().to_vec());
+    let digest_true = resources.iter().any(|r| {
+        r.id == photoshop::DIGEST
+            && old
+                .as_deref()
+                .is_some_and(|o| r.data() == photoshop::digest(o))
+    });
+    match iptc {
+        Some(new) => {
+            let resource = photoshop::resource(photoshop::IPTC, new)?;
+            match resources.iter().position(|r| r.id == photoshop::IPTC) {
+                Some(at) => resources[at] = resource,
+                None => resources.push(resource),
+            }
+            if digest_true {
+                let at = resources
+                    .iter()
+                    .position(|r| r.id == photoshop::DIGEST)
+                    .expect("found above");
+                resources[at] = photoshop::resource(photoshop::DIGEST, &photoshop::digest(new))?;
+            }
+        }
+        None => resources
+            .retain(|r| r.id != photoshop::IPTC && !(digest_true && r.id == photoshop::DIGEST)),
+    }
+    let segment = (!resources.is_empty())
+        .then(|| {
+            let mut contents = photoshop::HEADER.to_vec();
+            for r in &resources {
+                contents.extend(&r.stored);
+            }
+            if contents.len() > MAX_SEGMENT {
+                return Err(Error::InvalidEdit(format!(
+                    "the Photoshop resources would grow to {} bytes, more than one JPEG segment holds ({MAX_SEGMENT})",
+                    contents.len()
+                )));
+            }
+            Ok(JpegSegment::new_with_contents(0xED, Bytes::from(contents)))
+        })
+        .transpose()?;
+    match (found.first(), segment) {
+        (Some(&i), Some(s)) => segments[i] = s,
+        (Some(&i), None) => {
+            segments.remove(i);
+        }
+        (None, Some(s)) => {
+            let at = segments
+                .iter()
+                .position(|s| !(0xE0..=0xEC).contains(&s.marker()))
+                .unwrap_or(segments.len());
+            segments.insert(at, s);
+        }
+        (None, None) => {}
+    }
+    Ok(jpeg.encoder().bytes().to_vec())
+}
+
+/// A JPEG's Photoshop resources other than the IPTC and its digest, as
+/// stored: what an IPTC edit must leave alone.
+pub(crate) fn jpeg_other_resources(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
+    let mut out = Vec::new();
+    for segment in jpeg_photoshop(bytes)? {
+        let resources = photoshop::parse(&segment).map_err(Error::Malformed)?;
+        out.extend(
+            resources
+                .into_iter()
+                .filter(|r| r.id != photoshop::IPTC && r.id != photoshop::DIGEST)
+                .map(|r| r.stored),
+        );
+    }
+    Ok(out)
+}
+
+/// Whether a JPEG's IPTC digest is present and matches its IPTC.
+pub(crate) fn jpeg_iptc_digest(bytes: &[u8]) -> Result<Option<bool>> {
+    let Some(segment) = jpeg_photoshop(bytes)?.into_iter().next() else {
+        return Ok(None);
+    };
+    let resources = photoshop::parse(&segment).map_err(Error::Malformed)?;
+    let iptc = resources.iter().find(|r| r.id == photoshop::IPTC);
+    Ok(resources
+        .iter()
+        .find(|r| r.id == photoshop::DIGEST)
+        .map(|d| iptc.is_some_and(|i| d.data() == photoshop::digest(i.data()))))
+}
+
+/// A file's XMP packet: where it was found, its bytes, and what got in the
+/// way of reading all of it.
+pub(crate) struct XmpPacket {
+    pub source: String,
+    pub bytes: Option<Vec<u8>>,
+    /// A JPEG's Extended XMP, reassembled: the rest of a packet too large
+    /// for one segment.
+    pub extended: Option<Vec<u8>>,
+    pub problems: Vec<String>,
+}
+
+/// The APP1 header of a JPEG's XMP packet, and of the extended packet that
+/// continues one too large for a segment.
+const XMP_HEADER: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+const XMP_EXTENSION: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
+/// The PNG iTXt keyword of an XMP packet.
+const XMP_KEYWORD: &[u8] = b"XML:com.adobe.xmp";
+/// The most a compressed PNG XMP packet may inflate to.
+const MAX_XMP: usize = 16 << 20;
+
+/// The XMP packet of a JPEG, PNG or WebP file (a TIFF's is an IFD0 tag).
+pub(crate) fn xmp_packet(format: Format, bytes: &[u8]) -> Result<Option<XmpPacket>> {
+    let owned = Bytes::copy_from_slice(bytes);
+    let malformed = |e: img_parts::Error| Error::Malformed(format!("{format}: {e}"));
+    let packet = |source: &str, bytes: Option<Vec<u8>>, problems: Vec<String>| {
+        Some(XmpPacket {
+            source: source.into(),
+            bytes,
+            extended: None,
+            problems,
+        })
+    };
+    Ok(match format {
+        Format::Jpeg => {
+            let jpeg = Jpeg::from_bytes(owned).map_err(malformed)?;
+            let app1 = |header: &[u8]| -> Vec<Bytes> {
+                jpeg.segments()
+                    .iter()
+                    .filter(|s| s.marker() == 0xE1 && s.contents().starts_with(header))
+                    .map(|s| s.contents().slice(header.len()..))
+                    .collect()
+            };
+            let (main, extended) = (app1(XMP_HEADER), app1(XMP_EXTENSION));
+            let mut problems = Vec::new();
+            if main.len() > 1 {
+                problems.push(format!(
+                    "{} XMP segments; only the first is read",
+                    main.len()
+                ));
+            }
+            let rest = match (main.first(), extended.is_empty()) {
+                (Some(m), false) => match extended_xmp(m, &extended) {
+                    Ok(rest) => Some(rest),
+                    Err(why) => {
+                        problems.push(why);
+                        None
+                    }
+                },
+                (None, false) => {
+                    problems.push("Extended XMP with no main packet to extend".into());
+                    None
+                }
+                _ => None,
+            };
+            match main.first() {
+                Some(m) => Some(XmpPacket {
+                    source: "APP1".into(),
+                    bytes: Some(m.to_vec()),
+                    extended: rest,
+                    problems,
+                }),
+                None if !problems.is_empty() => packet("APP1", None, problems),
+                None => None,
+            }
+        }
+        Format::Png => {
+            let png = Png::from_bytes(owned).map_err(malformed)?;
+            png.chunks()
+                .iter()
+                .find(|c| {
+                    c.kind() == *b"iTXt"
+                        && c.contents().starts_with(XMP_KEYWORD)
+                        && c.contents().get(XMP_KEYWORD.len()) == Some(&0)
+                })
+                .and_then(|c| {
+                    let (bytes, problems) = match png_itxt_text(c.contents()) {
+                        Ok(text) => (Some(text), Vec::new()),
+                        Err(why) => (None, vec![why]),
+                    };
+                    packet("iTXt", bytes, problems)
+                })
+        }
+        Format::WebP => {
+            let webp = WebP::from_bytes(owned).map_err(malformed)?;
+            webp.chunk_by_id(*b"XMP ")
+                .and_then(|c| c.content().data().map(|d| d.to_vec()))
+                .and_then(|d| packet("XMP ", Some(d), Vec::new()))
+        }
+        Format::Tiff => None,
+    })
+}
+
+/// A JPEG's Extended XMP reassembled. Each segment holds a 32-character
+/// GUID (the MD5 of the whole extension, in hex, which the main packet
+/// names in `xmpNote:HasExtendedXMP`), the extension's length, this
+/// chunk's offset in it, and the chunk. The chunks must cover the
+/// extension exactly once, and it must have the digest its GUID says.
+fn extended_xmp(main: &[u8], segments: &[Bytes]) -> std::result::Result<Vec<u8>, String> {
+    let mut chunks: Vec<(&[u8], u32, u32, &[u8])> = Vec::new();
+    for s in segments {
+        if s.len() < 40 {
+            return Err("an Extended XMP segment is cut off".into());
+        }
+        let n = |at: usize| u32::from_be_bytes([s[at], s[at + 1], s[at + 2], s[at + 3]]);
+        chunks.push((&s[..32], n(32), n(36), &s[40..]));
+    }
+    // The extension the main packet names; any other is a stray.
+    let guid = chunks
+        .iter()
+        .map(|c| c.0)
+        .find(|g| main.windows(32).any(|w| w == *g))
+        .ok_or("the Extended XMP is not the one the packet names")?;
+    let mut ours: Vec<_> = chunks.into_iter().filter(|c| c.0 == guid).collect();
+    ours.sort_by_key(|c| c.2);
+    let total = ours[0].1;
+    let mut out = Vec::new();
+    for (_, len, offset, data) in ours {
+        if len != total || offset as usize != out.len() {
+            return Err("the Extended XMP's chunks do not fit together".into());
+        }
+        out.extend(data);
+    }
+    if out.len() != total as usize {
+        return Err(format!(
+            "the Extended XMP holds {} of its {total} bytes",
+            out.len()
+        ));
+    }
+    let digest: String = photoshop::digest(&out)
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect();
+    if !digest.as_bytes().eq_ignore_ascii_case(guid) {
+        return Err("the Extended XMP does not have the digest its GUID gives".into());
+    }
+    Ok(out)
+}
+
+/// An iTXt chunk's text: after the keyword and its NUL come the compression
+/// flag and method, the language tag and translated keyword (each ended by
+/// a NUL), then the text, zlib-compressed when the flag says so.
+fn png_itxt_text(contents: &[u8]) -> std::result::Result<Vec<u8>, String> {
+    let cut = || "the iTXt chunk is cut off".to_string();
+    let mut at = contents.iter().position(|&b| b == 0).ok_or_else(cut)? + 1;
+    let (flag, method) = (
+        *contents.get(at).ok_or_else(cut)?,
+        *contents.get(at + 1).ok_or_else(cut)?,
+    );
+    at += 2;
+    for _ in 0..2 {
+        at += contents[at.min(contents.len())..]
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or_else(cut)?
+            + 1;
+    }
+    let text = &contents[at.min(contents.len())..];
+    match (flag, method) {
+        (0, _) => Ok(text.to_vec()),
+        (1, 0) => {
+            miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(text, MAX_XMP).map_err(|_| {
+                format!("the compressed packet does not inflate, or inflates past {MAX_XMP} bytes")
+            })
+        }
+        _ => Err(format!(
+            "the iTXt chunk's compression ({flag}, {method}) is not one PNG defines"
+        )),
     }
 }

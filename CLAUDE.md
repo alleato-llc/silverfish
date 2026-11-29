@@ -19,7 +19,11 @@ changes. `README.md` is the user-facing description.
     moves chunks),
     `tiff.rs` (the IFD parser: bounded, loop-safe, problems not panics),
     `value.rs` (typed values), `tags.rs` (names and readings by IFD),
-    `exif.rs` (IFDs to sections), `makernote.rs` (the `MakerNote` trait
+    `exif.rs` (IFDs to sections), `iptc.rs` (IIM datasets: names, the
+    parser, character sets, rewriting a block with untouched datasets byte
+    for byte), `photoshop.rs` (a JPEG APP13's resources and the IPTC
+    digest), `xmp.rs` (the packet through quick-xml into sections by
+    namespace; read only), `makernote.rs` (the `MakerNote` trait
     and its registry, chosen by `Make`; Canon, read only), `doc.rs`
     (`MetadataDoc`, `Section`,
     `Entry`), `error.rs` (the one `Error`), `edit.rs` (ops, tag
@@ -92,6 +96,21 @@ pinned like katydid's; bump it on purpose.
   problem, so such a file is not edited: anything appended would land in it.
 - **Removed data is zeroed**, where nothing else in the block points at it
   and never inside image data.
+- **Sections are keyed by `IfdKind`, IPTC and XMP included.** An IPTC
+  dataset is the tag `record << 8 | dataset`, so its edits are ordinary
+  `Op`s and verify checks them like EXIF entries; a TIFF's IPTC edit
+  becomes an edit of IFD0's 0x83BB and is verified as one. XMP is named,
+  not numbered: `compare` diffs it by section and path, and nothing edits it.
+- **IPTC is rewritten, EXIF is not.** An IPTC block holds no offsets, so
+  `iptc::rewrite` lays it out again, but every untouched dataset keeps its
+  bytes and order, the record version comes first, and text stays in the
+  block's character set. A JPEG's other Photoshop resources are verified
+  byte for byte, and a current IPTC digest must stay current; a stale one is
+  left stale, as it was.
+- **XMP accepts no DTD**, so no entity expands; depth and size are bounded.
+  A packet that does not read is a problem on its XMP section, never on the
+  file. Extended XMP is read only when its chunks fit together and its MD5
+  is its GUID.
 - **MakerNotes are read, never written.** A maker's reader (`makernote.rs`)
   only turns bytes into sections; maker values cannot be set, and diff and
   verify leave maker sections out, since the MakerNote's raw bytes are

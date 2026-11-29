@@ -21,7 +21,9 @@ pub mod error;
 mod exif;
 pub mod files;
 pub mod format;
+pub mod iptc;
 pub mod makernote;
+mod photoshop;
 pub mod report;
 pub mod settings;
 pub mod storage;
@@ -29,6 +31,7 @@ pub mod tags;
 pub mod tiff;
 pub mod value;
 mod writer;
+pub mod xmp;
 
 pub use compare::{diff, Change};
 pub use container::ContainerItem;
@@ -53,6 +56,64 @@ pub fn read(bytes: &[u8]) -> Result<MetadataDoc> {
         Some(block) => exif::sections(format, block),
         None => (Vec::new(), Vec::new()),
     };
+    let mut sections = sections;
+    if let Some(block) = iptc_block(format, bytes, &sections)? {
+        let parsed = block.bytes.as_deref().map(iptc::parse);
+        let mut section = match &parsed {
+            Some(p) => iptc::section(p, &block.source),
+            None => iptc::section(&iptc::parse(&[]), &block.source),
+        };
+        section.problems = block.problems;
+        section
+            .problems
+            .extend(parsed.into_iter().flat_map(|p| p.problems));
+        sections.push(section);
+    }
+    let packet = match format {
+        Format::Tiff => sections
+            .iter()
+            .filter(|s| s.ifd == IfdKind::Ifd0)
+            .flat_map(|s| &s.entries)
+            .find(|e| e.tag == TIFF_XMP)
+            .map(|e| container::XmpPacket {
+                source: "TIFF:0x02BC".into(),
+                bytes: Some(e.raw.clone()),
+                extended: None,
+                problems: Vec::new(),
+            }),
+        _ => container::xmp_packet(format, bytes)?,
+    };
+    if let Some(packet) = packet {
+        let mut xmp = match &packet.bytes {
+            Some(b) => xmp::sections(b, &packet.source),
+            None => Vec::new(),
+        };
+        // The extension's properties join the sections of their namespaces.
+        if let Some(rest) = &packet.extended {
+            for section in xmp::sections(rest, "APP1, Extended XMP") {
+                match xmp.iter_mut().find(|s| s.name == section.name) {
+                    Some(s) => {
+                        s.entries.extend(section.entries);
+                        s.problems.extend(section.problems);
+                    }
+                    None => xmp.push(section),
+                }
+            }
+        }
+        if !packet.problems.is_empty() {
+            match xmp.first_mut() {
+                Some(first) => first.problems.extend(packet.problems),
+                None => xmp.push(Section {
+                    name: "XMP".into(),
+                    ifd: IfdKind::Xmp,
+                    source: packet.source.clone(),
+                    entries: Vec::new(),
+                    problems: packet.problems,
+                }),
+            }
+        }
+        sections.extend(xmp);
+    }
     let unaccounted = container::unaccounted(format, bytes.len() as u64, &parsed.items);
     if unaccounted > 0 {
         problems.push(format!(
@@ -66,6 +127,82 @@ pub fn read(bytes: &[u8]) -> Result<MetadataDoc> {
         sections,
         problems,
     })
+}
+
+/// Where a file keeps its IPTC: a JPEG's Photoshop APP13, a TIFF's IFD0
+/// tag 0x83BB (IPTC-NAA), whose bytes are the block whatever type it is
+/// stored as. PNG and WebP have no standard place for it.
+fn iptc_block(
+    format: Format,
+    bytes: &[u8],
+    sections: &[Section],
+) -> Result<Option<container::IptcBlock>> {
+    match format {
+        Format::Jpeg => container::jpeg_iptc(bytes),
+        Format::Tiff => Ok(sections
+            .iter()
+            .filter(|s| s.ifd == IfdKind::Ifd0)
+            .flat_map(|s| &s.entries)
+            .find(|e| e.tag == TIFF_IPTC)
+            .map(|e| container::IptcBlock {
+                source: "TIFF:0x83BB".into(),
+                bytes: Some(e.raw.clone()),
+                problems: Vec::new(),
+            })),
+        Format::Png | Format::WebP => Ok(None),
+    }
+}
+
+/// IFD0's IPTC-NAA tag, where a TIFF file keeps its IPTC.
+const TIFF_IPTC: u16 = 0x83BB;
+/// IFD0's XMP tag in a TIFF file.
+const TIFF_XMP: u16 = 0x02BC;
+
+/// The EXIF op that puts `block` in a TIFF's IPTC-NAA tag, or removes it.
+/// The block keeps the tag's stored type; a new tag is LONG, as ExifTool
+/// and Photoshop write it, which pads the block to whole LONGs (IPTC
+/// readers take zeros after the last dataset as padding).
+fn tiff_iptc_op(bytes: &[u8], doc: &MetadataDoc, block: Option<&[u8]>) -> Result<Option<Op>> {
+    let stored = doc
+        .sections
+        .iter()
+        .filter(|s| s.ifd == IfdKind::Ifd0)
+        .flat_map(|s| &s.entries)
+        .find(|e| e.tag == TIFF_IPTC);
+    let Some(block) = block else {
+        return Ok(stored.map(|_| Op::Delete {
+            ifd: IfdKind::Ifd0,
+            tag: TIFF_IPTC,
+        }));
+    };
+    let value = match stored.map(|e| e.type_code) {
+        Some(1) => Value::Byte(block.to_vec()),
+        Some(7) => Value::Undefined(block.to_vec()),
+        _ => {
+            let little = tiff::parse(bytes)?.little;
+            let mut padded = block.to_vec();
+            padded.resize(block.len().div_ceil(4) * 4, 0);
+            Value::Long(
+                padded
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|&b| {
+                        if little {
+                            u32::from_le_bytes(b)
+                        } else {
+                            u32::from_be_bytes(b)
+                        }
+                    })
+                    .collect(),
+            )
+        }
+    };
+    Ok(Some(Op::Set {
+        ifd: IfdKind::Ifd0,
+        tag: TIFF_IPTC,
+        value,
+    }))
 }
 
 /// The file rebuilt from its parsed container with no edits: how saving
@@ -126,11 +263,59 @@ pub fn edit(bytes: &[u8], ops: &[Op]) -> Result<Edited> {
     check_ops(&before, ops)?;
 
     let strip_all = ops.contains(&Op::Strip(Preset::All));
-    let exif_ops: Vec<Op> = ops
+    let is_iptc = |op: &Op| {
+        matches!(
+            op,
+            Op::Set {
+                ifd: IfdKind::Iptc,
+                ..
+            } | Op::Delete {
+                ifd: IfdKind::Iptc,
+                ..
+            }
+        )
+    };
+    let mut exif_ops: Vec<Op> = ops
         .iter()
-        .filter(|op| **op != Op::Strip(Preset::All))
+        .filter(|op| **op != Op::Strip(Preset::All) && !is_iptc(op))
         .cloned()
         .collect();
+    // The IPTC block after the edit: `None` for no IPTC edit, `Some(None)`
+    // for no IPTC left.
+    let iptc_ops: Vec<&Op> = ops.iter().filter(|op| is_iptc(op)).collect();
+    let new_iptc = if iptc_ops.is_empty() {
+        None
+    } else {
+        let old = if strip_all {
+            None
+        } else {
+            iptc_block(before.format, bytes, &before.sections)?.and_then(|b| b.bytes)
+        };
+        let changes: Vec<iptc::Change> = iptc_ops
+            .iter()
+            .map(|op| match op {
+                Op::Set { tag, value, .. } => iptc::items(value)
+                    .map(|items| iptc::Change::Set(*tag, items))
+                    .ok_or_else(|| Error::InvalidEdit("an IPTC value is text".into())),
+                Op::Delete { tag, .. } => Ok(iptc::Change::Delete(*tag)),
+                Op::Strip(_) => unreachable!("filtered"),
+            })
+            .collect::<Result<_>>()?;
+        let block = iptc::rewrite(old.as_deref(), &changes)?;
+        Some((!block.is_empty()).then_some(block))
+    };
+    // A TIFF keeps its IPTC in an IFD0 tag: the IPTC edit is an EXIF edit
+    // of that tag, and verified as one.
+    let mut verified_ops = ops.to_vec();
+    if before.format == Format::Tiff {
+        if let Some(block) = &new_iptc {
+            let op = tiff_iptc_op(bytes, &before, block.as_deref())?;
+            if let Some(op) = op {
+                exif_ops.push(op.clone());
+                verified_ops.push(op);
+            }
+        }
+    }
     let existing = container::parse(before.format, bytes)?
         .exif
         .map(|b| b.bytes.to_vec());
@@ -155,9 +340,14 @@ pub fn edit(bytes: &[u8], ops: &[Op]) -> Result<Edited> {
             }
         }
     };
-    let out = container::rebuilt(before.format, bytes, change, strip_all)?;
+    let mut out = container::rebuilt(before.format, bytes, change, strip_all)?;
+    if before.format == Format::Jpeg {
+        if let Some(block) = &new_iptc {
+            out = container::jpeg_with_iptc(&out, block.as_deref())?;
+        }
+    }
     let after = read(&out)?;
-    verify(bytes, &before, &out, &after, ops)?;
+    verify(bytes, &before, &out, &after, &verified_ops)?;
     let mut notes = Vec::new();
     let names_camera = ops.iter().any(|op| {
         matches!(
@@ -221,6 +411,22 @@ fn check_ops(doc: &MetadataDoc, ops: &[Op]) -> Result<()> {
                 r.label()
             )));
         }
+        if ifd == IfdKind::Iptc {
+            check_iptc_op(doc, op, r)?;
+            continue;
+        }
+        if ifd == IfdKind::Ifd0 && matches!(tag, TIFF_IPTC | TIFF_XMP) {
+            return Err(Error::InvalidEdit(format!(
+                "{} holds the {} block; {}",
+                r.label(),
+                if tag == TIFF_IPTC { "IPTC" } else { "XMP" },
+                if tag == TIFF_IPTC {
+                    "edit its datasets instead, as in IPTC:Keywords"
+                } else {
+                    "XMP is read only for now"
+                }
+            )));
+        }
         let image_ifd = matches!(ifd, IfdKind::Ifd0 | IfdKind::Ifd1);
         if image_ifd && tiff::DATA_TAGS.contains(&tag) {
             return Err(Error::InvalidEdit(format!(
@@ -254,6 +460,47 @@ fn check_ops(doc: &MetadataDoc, ops: &[Op]) -> Result<()> {
     Ok(())
 }
 
+/// Refuse IPTC ops that cannot be done: in a format with no place for
+/// IPTC, on damaged IPTC, of a dataset silverfish does not write, or of
+/// the datasets it keeps right itself.
+fn check_iptc_op(doc: &MetadataDoc, op: &Op, r: TagRef) -> Result<()> {
+    if !matches!(doc.format, Format::Jpeg | Format::Tiff) {
+        return Err(Error::InvalidEdit(format!(
+            "{}: a {} file has no standard place for IPTC; XMP carries the same fields",
+            r.label(),
+            doc.format
+        )));
+    }
+    let section = doc.sections.iter().find(|s| s.ifd == IfdKind::Iptc);
+    if let Some(problem) = section.and_then(|s| s.problems.first()) {
+        return Err(Error::InvalidEdit(format!(
+            "the IPTC has problems, so silverfish will not edit it: {problem}"
+        )));
+    }
+    match op {
+        Op::Set { tag, .. } if !iptc::writable(*tag) => Err(Error::InvalidEdit(format!(
+            "{}: silverfish does not write this dataset",
+            r.label()
+        ))),
+        Op::Delete { tag, .. } => {
+            if matches!(*tag, iptc::CODED_CHARACTER_SET | iptc::RECORD_VERSION) {
+                return Err(Error::InvalidEdit(format!(
+                    "{} says how the rest of the IPTC reads; silverfish keeps it right itself",
+                    r.label()
+                )));
+            }
+            if !section.is_some_and(|s| s.entries.iter().any(|e| e.tag == *tag)) {
+                return Err(Error::InvalidEdit(format!(
+                    "{}: the file does not have it",
+                    r.label()
+                )));
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// What a verified edit must look like; see [`edit`].
 fn verify(
     before_bytes: &[u8],
@@ -271,10 +518,41 @@ fn verify(
     // Every segment or chunk but the EXIF one is as it was, less what
     // strip removes.
     let format = before.format;
-    if container::untouched(format, before_bytes, strip_all)?
-        != container::untouched(format, after_bytes, false)?
+    let iptc_edited = ops.iter().any(|op| {
+        matches!(
+            op,
+            Op::Set {
+                ifd: IfdKind::Iptc,
+                ..
+            } | Op::Delete {
+                ifd: IfdKind::Iptc,
+                ..
+            }
+        )
+    });
+    if container::untouched(format, before_bytes, strip_all, iptc_edited)?
+        != container::untouched(format, after_bytes, false, iptc_edited)?
     {
         return fail("a segment or chunk other than the EXIF changed".into());
+    }
+    // An IPTC edit in a JPEG leaves Photoshop's other resources alone, and
+    // never makes a true IPTC digest false.
+    if format == Format::Jpeg && iptc_edited {
+        let others = |bytes: &[u8]| container::jpeg_other_resources(bytes);
+        let was = if strip_all {
+            Vec::new()
+        } else {
+            others(before_bytes)?
+        };
+        if others(after_bytes)? != was {
+            return fail("a Photoshop resource other than the IPTC changed".into());
+        }
+        if !strip_all
+            && container::jpeg_iptc_digest(before_bytes)? == Some(true)
+            && container::jpeg_iptc_digest(after_bytes)? == Some(false)
+        {
+            return fail("the IPTC digest no longer matches the IPTC".into());
+        }
     }
     // A WebP's VP8X header: only its EXIF and XMP flags may change, and
     // only to match the chunks present; one added for new EXIF must give
@@ -313,6 +591,9 @@ fn verify(
     enum Expect {
         Same,
         Value(Value),
+        /// What silverfish adds itself: IPTC's record version and
+        /// character set, when an edit needs them.
+        Any,
     }
     let old = compare::entries(before);
     // Strip all keeps nothing, but in a TIFF file what its image is
@@ -343,12 +624,28 @@ fn verify(
             Op::Strip(Preset::All) => {}
         }
     }
+    if iptc_edited {
+        let no_iptc_left = after.sections.iter().all(|s| s.ifd != IfdKind::Iptc);
+        for tag in [iptc::RECORD_VERSION, iptc::CODED_CHARACTER_SET] {
+            // Added when an edit needs them; gone with the last dataset.
+            if no_iptc_left {
+                expected.remove(&(IfdKind::Iptc, tag));
+            } else {
+                expected.entry((IfdKind::Iptc, tag)).or_insert(Expect::Any);
+            }
+        }
+    }
     let new = compare::entries(after);
-    if new.len() != expected.len() {
+    let expected_len = expected
+        .iter()
+        .filter(|(key, e)| {
+            !matches!(e, Expect::Any) || new.values().any(|(i, x)| (*i, x.tag) == **key)
+        })
+        .count();
+    if new.len() != expected_len {
         return fail(format!(
-            "{} entries after the edit, {} expected",
+            "{} entries after the edit, {expected_len} expected",
             new.len(),
-            expected.len()
         ));
     }
     let original = |ifd: IfdKind, tag: u16| {
@@ -380,7 +677,7 @@ fn verify(
                     return fail("the MakerNote moved".into());
                 }
             }
-            Some(Expect::Value(_)) => {}
+            Some(Expect::Value(_) | Expect::Any) => {}
         }
     }
 

@@ -14,6 +14,10 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 crc32fast = "1"
 # Corpus files are checked against the SHA-256 in their manifest.
 sha2 = "0.11"
+# The IPTC digest Photoshop keeps in APP13.
+md-5 = "0.10"
+# A PNG's compressed XMP.
+miniz_oxide = "0.8"
 
 [dev-dependencies]
 # An independent EXIF reader, to prove the fixtures say what they claim.

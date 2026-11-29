@@ -97,5 +97,7 @@ fn section_name(format: Format, kind: IfdKind) -> &'static str {
         (IfdKind::Gps, _) => "GPS",
         (IfdKind::Interop, _) => "Interoperability",
         (IfdKind::MakerNote, _) => "MakerNote",
+        (IfdKind::Iptc, _) => "IPTC",
+        (IfdKind::Xmp, _) => "XMP",
     }
 }

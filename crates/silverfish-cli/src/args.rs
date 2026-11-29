@@ -43,8 +43,9 @@ pub enum Command {
 pub struct GetArgs {
     /// The image.
     pub file: PathBuf,
-    /// The tag: Exif:DateTimeOriginal, GPS:GPSLatitude, or a bare name such
-    /// as Artist when only one section has it.
+    /// The tag: Exif:DateTimeOriginal, GPS:GPSLatitude, IPTC:Keywords,
+    /// XMP-dc:title, Canon:LensModel, or a bare name such as Artist when
+    /// only one section has it.
     pub tag: String,
     /// Print the tag as JSON, value typed.
     #[arg(long)]
@@ -75,7 +76,9 @@ pub struct SaveArgs {
 pub struct SetArgs {
     /// The image: JPEG, PNG, WebP or TIFF.
     pub file: PathBuf,
-    /// TAG=VALUE, one or more.
+    /// TAG=VALUE, one or more: EXIF tags, or IPTC datasets in a JPEG or
+    /// TIFF (IPTC:Keywords="one, two" for a list, IPTC:DateCreated=2026:11:29).
+    /// XMP is read only.
     #[arg(required = true, value_name = "TAG=VALUE")]
     pub assignments: Vec<String>,
     #[command(flatten)]
