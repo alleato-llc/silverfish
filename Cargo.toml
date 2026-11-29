@@ -7,6 +7,7 @@ members = [
     "crates/silverfish-core",
     "crates/silverfish-cli",
     "crates/silverfish-fixtures",
+    "crates/silverfish-tui",
 ]
 # The oracle links Adobe's C++ XMP toolkit and runs ExifTool. Kept out so a
 # normal `cargo test --workspace` never needs a C++ toolchain (PLAN.md).
@@ -20,6 +21,7 @@ license = "MIT"
 [workspace.dependencies]
 silverfish-core = { path = "crates/silverfish-core" }
 silverfish-fixtures = { path = "crates/silverfish-fixtures" }
+silverfish-tui = { path = "crates/silverfish-tui" }
 
 # Keep our own crates at opt-level 0 for fast rebuilds, but optimize every
 # dependency: the image codecs the fixtures use are very slow unoptimized.

@@ -313,3 +313,33 @@ fn stripping_a_file_without_exif_adds_none() {
         }
     }
 }
+
+#[test]
+fn every_editable_entry_has_a_reference_that_set_takes_back() {
+    use silverfish_core::edit::{edit_text, reference};
+    for kind in Kind::ALL {
+        let bytes = with_exif(kind, Order::Little);
+        let doc = read(&bytes).unwrap();
+        for section in &doc.sections {
+            for entry in &section.entries {
+                let Some(r) = reference(section, entry) else {
+                    continue;
+                };
+                let tag = TagRef::parse(&r).unwrap_or_else(|e| panic!("{r}: {e}"));
+                if tag.is_pointer() {
+                    continue;
+                }
+                // Its own text, set back, changes nothing.
+                let op = parse_assignment(&doc, &format!("{r}={}", edit_text(section, entry)))
+                    .unwrap_or_else(|e| panic!("{r}: {e}"));
+                match edit(&bytes, &[op]) {
+                    Ok(out) => assert!(out.changes.is_empty(), "{kind:?} {r}: {:?}", out.changes),
+                    // Tags the edit refuses on principle, such as how a
+                    // TIFF's image is decoded.
+                    Err(Error::InvalidEdit(_)) => {}
+                    Err(e) => panic!("{kind:?} {r}: {e}"),
+                }
+            }
+        }
+    }
+}

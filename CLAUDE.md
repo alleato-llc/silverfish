@@ -37,7 +37,13 @@ changes. `README.md` is the user-facing description.
     and `Memory`), `settings.rs` (the one settings file: `backup`).
 - `crates/silverfish-cli`: `args` (clap grammar) -> `main` (parse, route,
   one-line errors) -> `commands/<name>` (call the service) -> the report or
-  JSON on stdout.
+  JSON on stdout. `silverfish tui` hands off to `silverfish-tui`.
+- `crates/silverfish-tui`: `App` is plain state (keys in, frame out:
+  `app.rs`); `ui.rs` draws it; `run` is the terminal loop. Edits wait as
+  `EditSpec`s per file, shown through `files::preview_with` (the core's
+  verified edit, in memory), and are saved with `files::edit_with`; tags
+  are named for editing by `edit::reference` and `edit::edit_text`. Tested
+  by key events against a `TestBackend`, checking the files on disk.
 - `crates/silverfish-fixtures`: dev-only. Images in every format with known
   EXIF (`KNOWN`), built from the specifications, and the IFD builder
   (`layout`, `Field`, `known_ifds`, `wrap`) a test uses to make a block that
@@ -48,8 +54,8 @@ changes. `README.md` is the user-facing description.
 - `crates/silverfish-oracle`: outside the workspace (its own `Cargo.lock`),
   because it builds Adobe's C++ XMP Toolkit (`xmp_toolkit`). Its tests
   compare silverfish's XMP reading and writing with the toolkit's.
-- Coming, per `PLAN.md`: `silverfish-tui` and `silverfish-gui` (on
-  `../rime/rime`, inside the workspace).
+- Coming, per `PLAN.md`: `silverfish-gui` (on `../rime/rime`, inside the
+  workspace).
 
 ## Gate
 

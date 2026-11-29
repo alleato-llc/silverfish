@@ -1,0 +1,15 @@
+[package]
+name = "silverfish-tui"
+description = "The silverfish terminal UI (run as `silverfish tui`)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+silverfish-core = { workspace = true }
+ratatui = "0.29"
+
+[dev-dependencies]
+silverfish-fixtures = { workspace = true }
+tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff"] }

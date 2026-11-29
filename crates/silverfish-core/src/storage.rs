@@ -123,6 +123,25 @@ impl Sink for Disk {
     }
 }
 
+/// The images in `dir`, by their extension (JPEG, PNG, WebP, TIFF), in
+/// name order: what a frontend offers when it is given a folder.
+pub fn images_in(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut out: Vec<PathBuf> = fs::read_dir(dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_file())
+        .filter(|p| {
+            p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                matches!(
+                    e.to_ascii_lowercase().as_str(),
+                    "jpg" | "jpeg" | "png" | "webp" | "tif" | "tiff"
+                )
+            })
+        })
+        .collect();
+    out.sort();
+    Ok(out)
+}
+
 /// A new hidden file in `dir` under a random name, failing rather than
 /// opening anything already there (a symbolic link included).
 fn create_temporary(dir: &Path, name: &std::ffi::OsStr) -> io::Result<(PathBuf, fs::File)> {
