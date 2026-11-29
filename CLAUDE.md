@@ -53,6 +53,13 @@ changes. `README.md` is the user-facing description.
   writes them all out to look at. It must not depend on
   `silverfish-core`: a fixture made with the engine would agree with its
   bugs.
+- `web`: the landing page, an Astro site modeled on katydid's (same stack,
+  palette and class names). It has its own `web/CLAUDE.md`; its claims and
+  numbers must stay in step with the README and the tests.
+  `scripts/screenshots.sh` rebuilds its four window captures, headless, of
+  a sample photograph the repository draws
+  (`crates/silverfish-fixtures/examples/sample.rs`); never commit a capture
+  of a third-party image or one showing a folder path.
 - `crates/silverfish-oracle`: outside the workspace (its own `Cargo.lock`),
   because it builds Adobe's C++ XMP Toolkit (`xmp_toolkit`). Its tests
   compare silverfish's XMP reading and writing with the toolkit's.

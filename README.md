@@ -159,6 +159,12 @@ C++ compiler, and stays outside the workspace:
 cd crates/silverfish-oracle && cargo test
 ```
 
+## The landing page
+
+`web/` is the project's landing page (Astro; `cd web && npm install && npm
+run build`). Its screenshots come from `scripts/screenshots.sh`, rendered
+headless from a sample photograph the repository draws.
+
 ## License
 
 MIT; see [LICENSE](LICENSE).
