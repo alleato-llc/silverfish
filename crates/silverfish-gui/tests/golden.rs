@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use silverfish_fixtures::{with_exif, Kind, Order};
 use silverfish_gui::{App, Appearance, Group, Message, Row};
-use support::headless::{read_png, render, settle, write_png, NoDialogs};
+use support::headless::{render, settle, NoDialogs};
 
 const SIZE: iced::Size = iced::Size::new(1280.0, 820.0);
 
@@ -93,49 +93,10 @@ fn the_window_looks_as_it_did() {
     let update = std::env::var_os("SILVERFISH_UPDATE_GOLDENS").is_some();
     let mut failures = Vec::new();
     for (name, app) in cases(dir.path()) {
-        let actual = render(&app, SIZE);
         let golden = golden_dir().join(format!("{name}.png"));
-        let mismatch = golden_dir().join(format!("{name}.actual.png"));
-        if update {
-            write_png(&golden, &actual);
-            let _ = std::fs::remove_file(&mismatch);
-            continue;
+        if let Err(problem) = rime::testing::check_golden(&golden, &render(&app, SIZE), update) {
+            failures.push(format!("{name}: {problem}"));
         }
-        if !golden.exists() {
-            failures.push(format!(
-                "{name}: no golden; run with SILVERFISH_UPDATE_GOLDENS=1 and look at it"
-            ));
-            continue;
-        }
-        let expected = read_png(&golden);
-        if (expected.1, expected.2) != (actual.1, actual.2) {
-            write_png(&mismatch, &actual);
-            failures.push(format!(
-                "{name}: {}x{} now, {}x{} in the golden",
-                actual.1, actual.2, expected.1, expected.2
-            ));
-            continue;
-        }
-        let width = actual.1 as usize;
-        let differing: Vec<usize> = (0..actual.0.len() / 4)
-            .filter(|&i| actual.0[i * 4..i * 4 + 4] != expected.0[i * 4..i * 4 + 4])
-            .collect();
-        if differing.is_empty() {
-            let _ = std::fs::remove_file(&mismatch);
-            continue;
-        }
-        write_png(&mismatch, &actual);
-        let (xs, ys): (Vec<usize>, Vec<usize>) =
-            differing.iter().map(|i| (i % width, i / width)).unzip();
-        failures.push(format!(
-            "{name}: {} pixels differ, in x {}..{} y {}..{}; see {}",
-            differing.len(),
-            xs.iter().min().unwrap(),
-            xs.iter().max().unwrap(),
-            ys.iter().min().unwrap(),
-            ys.iter().max().unwrap(),
-            mismatch.display()
-        ));
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

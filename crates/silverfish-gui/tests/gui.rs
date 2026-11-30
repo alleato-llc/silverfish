@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use iced::Size;
-use iced_test::Simulator;
+use rime::testing::Harness;
 use silverfish_fixtures::xmp::{with_xmp, PACKET};
 use silverfish_fixtures::{with_canon_makernote, with_exif, Kind, Order, KNOWN};
 use silverfish_gui::{view, App, Confirm, Dialogs, Effect, Group, Message, Modal, Row, Tone};
@@ -86,7 +86,7 @@ impl Session {
     fn open(&mut self, names: &[&str]) {
         let paths = names.iter().map(|n| self.path(n)).collect();
         self.dialogs.answers.borrow_mut().push_back(paths);
-        click(self, "Open…");
+        self.click("Open…");
     }
 
     /// Select the tag `section:name` on its tab.
@@ -119,49 +119,20 @@ impl Session {
 
 // --- the real widget tree, headless ---------------------------------------
 
-/// Tall and wide enough that every control is on screen.
-const WINDOW: Size = Size::new(1280.0, 1000.0);
+impl Harness for Session {
+    type Message = Message;
 
-fn ui(app: &App) -> Simulator<'_, Message> {
-    std::env::set_var("ICED_TEST_BACKEND", "tiny-skia");
-    Simulator::with_size(iced::Settings::default(), WINDOW, view::view(app))
-}
-
-/// Click the widget showing `label` and apply what it emits.
-fn click(s: &mut Session, label: &str) {
-    let messages: Vec<Message> = {
-        let mut ui = ui(&s.app);
-        ui.click(label)
-            .unwrap_or_else(|e| panic!("could not click {label:?}: {e:?}"));
-        ui.into_messages().collect()
-    };
-    assert!(!messages.is_empty(), "{label:?} emitted nothing");
-    for m in messages {
-        s.send(m);
+    fn view(&self) -> iced::Element<'_, Message> {
+        view::view(&self.app)
     }
-}
 
-fn shows(s: &Session, label: &str) -> bool {
-    ui(&s.app).find(label).is_ok()
-}
+    fn send(&mut self, message: Message) {
+        Session::send(self, message);
+    }
 
-/// Type into the text input with this id, one key per rebuilt view, as the
-/// real event loop does: a text input reports each edit as the whole new
-/// value.
-fn type_in(s: &mut Session, field: &'static str, text: &str) {
-    for c in text.chars() {
-        let messages: Vec<Message> = {
-            let mut ui = ui(&s.app);
-            ui.click(iced::advanced::widget::Id::new(field))
-                .unwrap_or_else(|e| panic!("no field {field:?}: {e:?}"));
-            ui.tap_key(iced::keyboard::key::Named::End);
-            ui.typewrite(&c.to_string());
-            ui.into_messages().collect()
-        };
-        assert!(!messages.is_empty(), "typing {c:?} did nothing");
-        for m in messages {
-            s.send(m);
-        }
+    /// Tall and wide enough that every control is on screen.
+    fn size(&self) -> Size {
+        Size::new(1280.0, 1000.0)
     }
 }
 
@@ -170,26 +141,20 @@ fn type_in(s: &mut Session, field: &'static str, text: &str) {
 #[test]
 fn the_window_starts_empty_and_opens_files() {
     let mut s = Session::new();
-    assert!(shows(
-        &s,
-        "Open an image to see and edit its metadata: EXIF, IPTC and XMP."
-    ));
+    assert!(s.shows("Open an image to see and edit its metadata: EXIF, IPTC and XMP."));
     s.open(&["a.jpg", "b.png"]);
     assert_eq!(s.app.files().len(), 2);
     assert_eq!(s.app.selected_file(), Some(1), "the last opened is shown");
     for label in ["a.jpg", "b.png", "EXIF 0", "XMP 16", "Filter tags", "Save"] {
-        assert!(shows(&s, label), "{label:?} is not shown");
+        assert!(s.shows(label), "{label:?} is not shown");
     }
-    click(&mut s, "a.jpg");
+    s.click("a.jpg");
     let exif = s.app.count(Group::Exif);
     assert!(exif > 10, "the JPEG's EXIF: {exif}");
-    assert!(
-        shows(&s, &format!("EXIF {exif}")),
-        "the tab gives the count"
-    );
+    assert!(s.shows(&format!("EXIF {exif}")), "the tab gives the count");
     let bytes = s.app.current().unwrap().shown().unwrap().file_bytes;
-    let status = format!("a.jpg · JPEG · {} bytes", view::grouped(bytes));
-    assert!(shows(&s, &status), "the status bar: {status}");
+    let status = format!("a.jpg · JPEG · {} bytes", rime::format::grouped(bytes));
+    assert!(s.shows(&status), "the status bar: {status}");
 
     // A file dropped on the window opens too; opening one again shows it.
     s.send(Message::Dropped(s.path("c.tiff")));
@@ -203,13 +168,13 @@ fn the_window_starts_empty_and_opens_files() {
 fn tabs_and_the_filter_choose_the_rows() {
     let mut s = Session::new();
     s.open(&["b.png"]);
-    click(&mut s, "XMP 16");
+    s.click("XMP 16");
     assert_eq!(s.app.group(), Group::Xmp);
     assert_eq!(s.app.rows().len(), 16);
-    type_in(&mut s, view::FILTER, "history");
+    s.type_in(view::FILTER, "history");
     assert_eq!(s.app.rows().len(), 4, "the history's four fields");
     s.send(Message::Filter(String::new()));
-    click(&mut s, "Container 4");
+    s.click("Container 4");
     assert!(s.app.rows().iter().all(|r| matches!(r, Row::Item(_))));
 }
 
@@ -222,18 +187,18 @@ fn an_edit_waits_until_saved_then_keeps_a_backup_and_can_be_restored() {
 
     // Edit the model: the form starts from the value, which is replaced.
     s.select(Group::Exif, "TIFF", "Model");
-    click(&mut s, "Edit…");
+    s.click("Edit…");
     assert!(
         matches!(s.app.modal(), Some(Modal::Edit { reference, input }) if reference == "TIFF:Model" && input == KNOWN.model)
     );
     s.send(Message::Input(String::new()));
-    type_in(&mut s, view::VALUE, "EOS R");
-    click(&mut s, "Apply");
+    s.type_in(view::VALUE, "EOS R");
+    s.click("Apply");
     assert!(
-        shows(&s, "~ TIFF:Model: Canon EOS R6 -> EOS R"),
+        s.shows("~ TIFF:Model: Canon EOS R6 -> EOS R"),
         "the unsaved change is listed"
     );
-    assert!(shows(&s, "a.jpg  ●"), "the file is marked");
+    assert!(s.shows("a.jpg  ●"), "the file is marked");
     assert_eq!(
         std::fs::read(&jpg).unwrap(),
         original,
@@ -241,13 +206,13 @@ fn an_edit_waits_until_saved_then_keeps_a_backup_and_can_be_restored() {
     );
 
     // Add a keyword list, and remove a tag.
-    click(&mut s, "Add tag…");
-    type_in(&mut s, view::ASSIGNMENT, "IPTC:Keywords=dusk, boats");
-    click(&mut s, "Add");
+    s.click("Add tag…");
+    s.type_in(view::ASSIGNMENT, "IPTC:Keywords=dusk, boats");
+    s.click("Add");
     s.select(Group::Exif, "Exif", "FNumber");
-    click(&mut s, "Remove");
+    s.click("Remove");
     assert!(
-        shows(&s, "Unsaved: 5 changes"),
+        s.shows("Unsaved: 5 changes"),
         "model, keywords, record version, APP13, f-number"
     );
 
@@ -265,16 +230,16 @@ fn an_edit_waits_until_saved_then_keeps_a_backup_and_can_be_restored() {
         "dusk, boats"
     );
     assert!(doc.entry("Exif", "FNumber").is_none());
-    assert!(shows(&s, "Restore original…"));
+    assert!(s.shows("Restore original…"));
 
     // Restore asks first.
-    click(&mut s, "Restore original…");
+    s.click("Restore original…");
     assert_eq!(s.app.confirm(), Some(Confirm::Restore));
-    click(&mut s, "Restore");
+    s.click("Restore");
     assert!(s.notice().starts_with("Restored a.jpg"), "{}", s.notice());
     assert_eq!(std::fs::read(&jpg).unwrap(), original);
     assert!(!s.path("a.jpg.bak").exists());
-    assert!(!shows(&s, "Restore original…"));
+    assert!(!s.shows("Restore original…"));
 }
 
 #[test]
@@ -289,8 +254,8 @@ fn an_edit_that_cannot_be_made_is_refused_in_the_core_s_words() {
     assert_eq!(tone, Tone::Error);
     assert!(lines[0].contains("YYYY:MM:DD"), "{lines:?}");
     assert!(s.app.current().unwrap().pending.is_empty());
-    assert!(shows(&s, &lines[0].clone()), "the notice is on screen");
-    click(&mut s, "Dismiss");
+    assert!(s.shows(&lines[0].clone()), "the notice is on screen");
+    s.click("Dismiss");
     assert!(s.app.notice().is_none());
 
     // Not TAG=VALUE: the form stays open with the text.
@@ -304,18 +269,18 @@ fn an_edit_that_cannot_be_made_is_refused_in_the_core_s_words() {
 fn strip_undo_and_discard() {
     let mut s = Session::new();
     s.open(&["a.jpg"]);
-    click(&mut s, "Strip…");
+    s.click("Strip…");
     assert_eq!(s.app.modal(), Some(&Modal::Strip));
-    click(&mut s, "GPS");
-    assert!(shows(&s, "- GPS:GPSLatitude (was 40° 44' 54.82\")"));
-    click(&mut s, "Undo");
+    s.click("GPS");
+    assert!(s.shows("- GPS:GPSLatitude (was 40° 44' 54.82\")"));
+    s.click("Undo");
     assert!(s.app.current().unwrap().pending.is_empty());
 
     s.send(Message::StripMenu);
     s.send(Message::Strip(silverfish_core::Preset::All));
-    click(&mut s, "Discard…");
+    s.click("Discard…");
     assert_eq!(s.app.confirm(), Some(Confirm::Discard));
-    click(&mut s, "Discard");
+    s.click("Discard");
     assert!(s.app.current().unwrap().pending.is_empty());
     assert!(!s.path("a.jpg.bak").exists());
 }
@@ -324,20 +289,17 @@ fn strip_undo_and_discard() {
 fn the_backup_setting_is_in_the_settings_and_saved() {
     let mut s = Session::new();
     s.open(&["a.jpg"]);
-    click(&mut s, "Settings");
-    assert!(shows(
-        &s,
-        "Keep the original as <name>.bak the first time a file is saved"
-    ));
+    s.click("Settings");
+    assert!(s.shows("Keep the original as <name>.bak the first time a file is saved"));
     s.send(Message::Backup(false));
     assert!(!s.app.backup());
     let saved = std::fs::read_to_string(s.path("settings")).unwrap();
     assert!(saved.contains("backup = off"), "{saved}");
-    click(&mut s, "Appearance");
-    click(&mut s, "Dark");
+    s.click("Appearance");
+    s.click("Dark");
     assert!(s.app.palette().is_dark());
     s.send(Message::Cancel);
-    assert!(shows(&s, "Backups off"));
+    assert!(s.shows("Backups off"));
 
     // A save keeps no .bak now, and the next window starts with it off.
     s.send(Message::Add);
@@ -360,9 +322,9 @@ fn a_value_is_copied_and_maker_values_are_read_only() {
     std::fs::write(s.path("canon.jpg"), with_canon_makernote(Order::Little)).unwrap();
     s.open(&["canon.jpg"]);
     s.select(Group::Exif, "Canon", "LensModel");
-    assert!(shows(&s, "Read only: the MakerNote is kept byte for byte."));
-    assert!(!shows(&s, "Edit…"));
-    click(&mut s, "Copy");
+    assert!(s.shows("Read only: the MakerNote is kept byte for byte."));
+    assert!(!s.shows("Edit…"));
+    s.click("Copy");
     assert_eq!(s.copied, [silverfish_fixtures::KNOWN_CANON.lens]);
     s.send(Message::Edit);
     assert!(s.app.modal().is_none());
@@ -380,7 +342,7 @@ fn a_file_that_does_not_read_says_why() {
         lines[0].contains("not a JPEG, PNG, WebP or TIFF"),
         "{lines:?}"
     );
-    assert!(shows(&s, "This file cannot be read."));
+    assert!(s.shows("This file cannot be read."));
 }
 
 #[test]
@@ -396,10 +358,10 @@ fn every_file_shows_a_preview_or_says_why_not() {
             .unwrap_or_else(|e| panic!("{i}: {e}"));
         assert_eq!(shown.size, silverfish_fixtures::SIZE);
     }
-    assert!(shows(&s, "32 × 24 pixels"));
+    assert!(s.shows("32 × 24 pixels"));
     // Selecting a tag shows the tag instead; the preview is the file's.
     s.select(Group::Exif, "TIFF", "Make");
-    assert!(!shows(&s, "32 × 24 pixels"));
+    assert!(!s.shows("32 × 24 pixels"));
 
     // Metadata that reads, pixels that do not: the tags show, and why.
     let mut broken = with_exif(Kind::Jpeg, Order::Little);
@@ -421,13 +383,16 @@ fn every_file_shows_a_preview_or_says_why_not() {
             "{:?}",
             f.picture.as_ref().map(|p| p.as_ref().map(|s| s.size))
         );
-        assert!(ui(&s.app)
-            .find(|c: iced_test::selector::Candidate<'_>| match c {
-                iced_test::selector::Candidate::Text { content, .. }
-                    if content.starts_with("No preview:") =>
-                    Some(()),
-                _ => None,
-            })
+        assert!(s
+            .simulate()
+            .find(
+                |c: rime::testing::iced_test::selector::Candidate<'_>| match c {
+                    rime::testing::iced_test::selector::Candidate::Text { content, .. }
+                        if content.starts_with("No preview:") =>
+                        Some(()),
+                    _ => None,
+                }
+            )
             .is_ok());
     }
 }

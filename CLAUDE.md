@@ -72,15 +72,19 @@ changes. `README.md` is the user-facing description.
   because it builds Adobe's C++ XMP Toolkit (`xmp_toolkit`). Its tests
   compare silverfish's XMP reading and writing with the toolkit's.
 - `crates/silverfish-gui`: the window, on `../rime/rime` (built against
-  rime `b50b05b`; read `../rime/ICED.md` before writing iced code).
+  rime `7360228` or later, which has `rime::testing`, `notice`,
+  `empty_state`, `image_view_fitted` and `hex_view`; read
+  `../rime/ICED.md` before writing iced code). A widget another app
+  could use goes to rime, not here.
   `App::step` (`app.rs`) is a pure transition returning `Effect`s
   (copying, and decoding a preview off the window's thread);
   `view.rs` draws it from rime's components; `main.rs` turns effects into
   iced tasks and supplies the native Open dialog. Like the TUI it previews
   pending edits through `files::preview_with` and saves through
   `files::edit_with`. Tests drive `App::step` and click and type through
-  `iced_test`'s simulator (`tests/gui.rs`; text inputs are found by their
-  ids, `view::FILTER` and the like).
+  `rime::testing::Harness`, which the test session implements
+  (`tests/gui.rs`; text inputs are found by their ids, `view::FILTER` and
+  the like).
 
 ## Gate
 
@@ -178,9 +182,10 @@ those are set aside rather than matched.
 ## The GUI is checked headless
 
 Every test, golden and review capture of the window renders through
-`iced_test`'s simulator with the software renderer (tiny-skia; the helper
-in `tests/support/headless.rs` forces it, since iced would take a GPU when
-it can). No window opens and nothing needs a display or a screen-recording
+`iced_test`'s simulator with the software renderer, by way of
+`rime::testing` (`render`, `check_golden` and the `Harness`), which forces
+tiny-skia, since iced would take a GPU when it can.
+`tests/support/headless.rs` only adds silverfish's theme and effects. No window opens and nothing needs a display or a screen-recording
 permission. For that to be the whole truth the window draws everything
 itself: do not add native window material, a custom title bar or anything
 else only a real window shows.

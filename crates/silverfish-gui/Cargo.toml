@@ -21,9 +21,8 @@ rfd = "0.15"
 
 [dev-dependencies]
 silverfish-fixtures = { workspace = true }
-# Headless rendering: the simulator the tests drive, and the software
-# renderer (tiny-skia) the goldens and review captures are drawn with. No
-# window opens.
-iced_test = "0.14"
-png = "0.17"
+# Headless rendering (rime's `testing`): the simulator the tests drive,
+# and the software renderer (tiny-skia) the goldens and review captures are
+# drawn with. No window opens.
+rime = { path = "../../../rime/rime", features = ["testing"] }
 tempfile = "3"
