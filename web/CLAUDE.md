@@ -52,6 +52,15 @@ stylesheet and class names, so the sites read as one family.
 - `REPO` in `src/pages/index.astro` is the single source for the repository
   URL; update it there once the repository is published.
 
+## Deploy
+
+A push to `main` that touches `web/` (or `salpa.yaml`, or the workflow)
+deploys the page to `silverfish.alleato.dev`: `.github/workflows/deploy-site.yml`
+runs `salpa deploy`, which builds `web/`, syncs `web/dist` to the bucket and
+invalidates CloudFront, as `../salpa.yaml` says. The bucket, the CDN and the
+deploy role are provisioned in the infrastructure repo
+(`nycjv321-infrastructure`, `projects/silverfish`).
+
 ## Verify
 
 ```

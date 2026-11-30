@@ -64,6 +64,8 @@ changes. `README.md` is the user-facing description.
 - `web`: the landing page, an Astro site modeled on katydid's (same stack,
   palette and class names). It has its own `web/CLAUDE.md`; its claims and
   numbers must stay in step with the README and the tests.
+  `.github/workflows/deploy-site.yml` deploys it to `silverfish.alleato.dev` with
+  salpa (`salpa.yaml`) on pushes to `main` that touch it.
   `scripts/screenshots.sh` rebuilds its four window captures, headless, of
   a sample photograph the repository draws
   (`crates/silverfish-fixtures/examples/sample.rs`); never commit a capture
