@@ -74,7 +74,7 @@ changes. `README.md` is the user-facing description.
   because it builds Adobe's C++ XMP Toolkit (`xmp_toolkit`). Its tests
   compare silverfish's XMP reading and writing with the toolkit's.
 - `crates/silverfish-gui`: the window, on `../rime/rime` (built against
-  rime `7360228` or later, which has `rime::testing`, `notice`,
+  rime `e7485a8` or later, which the goldens show and which has `rime::testing`, `notice`,
   `empty_state`, `image_view_fitted` and `hex_view`; read
   `../rime/ICED.md` before writing iced code). A widget another app
   could use goes to rime, not here.
