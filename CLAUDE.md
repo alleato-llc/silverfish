@@ -64,6 +64,8 @@ changes. `README.md` is the user-facing description.
 - `web`: the landing page, an Astro site modeled on katydid's (same stack,
   palette and class names). It has its own `web/CLAUDE.md`; its claims and
   numbers must stay in step with the README and the tests.
+  `.github/workflows/deploy-site.yml` deploys it to `silverfish.alleato.dev` with
+  salpa (`salpa.yaml`) on pushes to `main` that touch it.
   `scripts/screenshots.sh` rebuilds its four window captures, headless, of
   a sample photograph the repository draws
   (`crates/silverfish-fixtures/examples/sample.rs`); never commit a capture
@@ -72,7 +74,7 @@ changes. `README.md` is the user-facing description.
   because it builds Adobe's C++ XMP Toolkit (`xmp_toolkit`). Its tests
   compare silverfish's XMP reading and writing with the toolkit's.
 - `crates/silverfish-gui`: the window, on `../rime/rime` (built against
-  rime `7360228` or later, which has `rime::testing`, `notice`,
+  rime `e7485a8` or later, which the goldens show and which has `rime::testing`, `notice`,
   `empty_state`, `image_view_fitted` and `hex_view`; read
   `../rime/ICED.md` before writing iced code). A widget another app
   could use goes to rime, not here.
