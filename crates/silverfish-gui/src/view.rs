@@ -2,17 +2,18 @@
 //! components. Only file names are shown, never the folder a file is in,
 //! which also keeps the headless renders the same from one run to the next.
 
-use iced::widget::{center, column, container, row, scrollable, text, Space};
-use iced::{Element, Font, Length};
+use iced::widget::{column, container, row, scrollable, text, Space};
+use iced::{Element, Length};
+use rime::format::grouped;
 use rime::theme::{self, Palette};
 use rime::widgets::{
-    button, caption, card, dialog, image_view, modal_sized, section, segmented, settings,
-    status_bar, table, text_field, toggle, Scaling, TableColumn,
+    button, caption, card, dialog, empty_state, hex_view, image_view_fitted, modal_sized, notice,
+    section, segmented, settings, status_bar, table, text_field, toggle, Scaling, TableColumn,
 };
 use silverfish_core::report::{change_line, printable};
 use silverfish_core::Preset;
 
-use crate::app::{App, Appearance, Confirm, Group, Message, Modal, Row, Tone};
+use crate::app::{App, Appearance, Confirm, Group, Message, Modal, Row};
 
 /// The ids of the text inputs, for focusing them and for the tests to
 /// find them.
@@ -38,7 +39,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let _scope = theme::enter(p);
 
     let body: Element<'_, Message> = if app.files().is_empty() {
-        empty(&p)
+        empty()
     } else {
         row![files(app), tags(app), detail(app, &p)]
             .spacing(12)
@@ -47,7 +48,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
     };
     let mut page = column![toolbar(app)].spacing(10).padding(14);
     if let Some((tone, lines)) = app.notice() {
-        page = page.push(notice(tone, lines, &p));
+        let lines: Vec<String> = lines.iter().map(|l| printable(l)).collect();
+        page = page.push(notice(tone, &lines, Message::DismissNotice));
     }
     page = page.push(body).push(status(app));
     let base: Element<'_, Message> = container(page)
@@ -80,43 +82,12 @@ fn toolbar(app: &App) -> Element<'_, Message> {
     bar.into()
 }
 
-fn notice<'a>(tone: Tone, lines: &[String], p: &Palette) -> Element<'a, Message> {
-    let color = match tone {
-        Tone::Info => p.ink,
-        Tone::Error => p.danger,
-    };
-    let lines: Vec<Element<'a, Message>> = lines
-        .iter()
-        .map(|l| text(printable(l)).size(13).color(color).into())
-        .collect();
-    let surface = p.surface;
-    container(
-        row![
-            column(lines).spacing(2).width(Length::Fill),
-            button::ghost_compact("Dismiss", Message::DismissNotice),
-        ]
-        .spacing(8),
-    )
-    .padding([8, 12])
-    .width(Length::Fill)
-    .style(move |_| container::background(surface))
-    .into()
-}
-
-fn empty<'a>(p: &Palette) -> Element<'a, Message> {
-    center(
-        column![
-            text("silverfish").size(28).color(p.ink),
-            text("Open an image to see and edit its metadata: EXIF, IPTC and XMP.")
-                .size(14)
-                .color(p.muted),
-            button::primary("Open…", Message::Open),
-            caption("JPEG, PNG, WebP or TIFF. You can also drop files on the window."),
-        ]
-        .spacing(14)
-        .align_x(iced::Alignment::Center),
-    )
-    .into()
+fn empty<'a>() -> Element<'a, Message> {
+    empty_state("silverfish")
+        .blurb("Open an image to see and edit its metadata: EXIF, IPTC and XMP.")
+        .action(button::primary("Open…", Message::Open))
+        .hint("JPEG, PNG, WebP or TIFF. You can also drop files on the window.")
+        .into()
 }
 
 fn files(app: &App) -> Element<'_, Message> {
@@ -261,12 +232,9 @@ fn detail<'a>(app: &'a App, p: &Palette) -> Element<'a, Message> {
         ]
         .spacing(8);
         if !entry.raw.is_empty() {
-            card_body = card_body.push(caption("Bytes")).push(
-                text(hex(&entry.raw))
-                    .font(Font::MONOSPACE)
-                    .size(11)
-                    .color(p.muted),
-            );
+            card_body = card_body
+                .push(caption("Bytes"))
+                .push(hex_view(&entry.raw, MAX_BYTES));
         }
         content = content.push(card(card_body));
     } else if let Some(file) = app.current() {
@@ -320,31 +288,26 @@ fn detail<'a>(app: &'a App, p: &Palette) -> Element<'a, Message> {
 /// The file's preview, fitted inside `PICTURE_MAX`, or why there is none.
 fn picture<'a>(file: &'a crate::app::File, p: &Palette) -> Element<'a, Message> {
     match &file.picture {
-        Some(Ok(shown)) => {
-            // The exact size it is drawn at: fitted inside the pane's
-            // `PICTURE_MAX` box, keeping its shape, and never past 8x its own
-            // pixels, so a tiny image is not stretched into a smear.
-            let (w, h) = (shown.width as f32, shown.height as f32);
-            let scale = (PICTURE_MAX.0 / w).min(PICTURE_MAX.1 / h).min(8.0);
-            let (w, h) = ((w * scale).round(), (h * scale).round());
-            column![
-                container(
-                    container(image_view(&shown.texture, Scaling::Smooth))
-                        .width(w)
-                        .height(h)
-                        .clip(true),
-                )
-                .width(Length::Fill)
-                .center_x(Length::Fill),
-                caption(&format!(
-                    "{} × {} pixels",
-                    grouped(shown.size.0.into()),
-                    grouped(shown.size.1.into())
-                )),
-            ]
-            .spacing(6)
-            .into()
-        }
+        Some(Ok(shown)) => column![
+            // Fitted inside the pane's `PICTURE_MAX` box, keeping its shape,
+            // and never past 8x its own pixels, so a tiny image is not
+            // stretched into a smear.
+            container(image_view_fitted(
+                &shown.texture,
+                Scaling::Smooth,
+                PICTURE_MAX,
+                8.0
+            ))
+            .width(Length::Fill)
+            .center_x(Length::Fill),
+            caption(&format!(
+                "{} × {} pixels",
+                grouped(shown.size.0.into()),
+                grouped(shown.size.1.into())
+            )),
+        ]
+        .spacing(6)
+        .into(),
         Some(Err(why)) => text(format!("No preview: {}", printable(why)))
             .size(12)
             .color(p.muted)
@@ -355,7 +318,7 @@ fn picture<'a>(file: &'a crate::app::File, p: &Palette) -> Element<'a, Message> 
 
 /// The box the preview is fitted inside: the detail card's inner width, and
 /// a height that leaves room for the rest of the card.
-const PICTURE_MAX: (f32, f32) = (288.0, 240.0);
+const PICTURE_MAX: iced::Size = iced::Size::new(288.0, 240.0);
 
 fn status(app: &App) -> Element<'_, Message> {
     let left = match app.current() {
@@ -494,44 +457,4 @@ fn strip_choice<'a>(label: &str, what: &str, preset: Preset) -> Element<'a, Mess
     .spacing(12)
     .align_y(iced::Alignment::Center)
     .into()
-}
-
-/// Eight bytes a line, offset first; cut at [`MAX_BYTES`].
-pub fn hex(bytes: &[u8]) -> String {
-    let mut lines: Vec<String> = bytes
-        .chunks(8)
-        .take(MAX_BYTES / 8)
-        .enumerate()
-        .map(|(i, chunk)| {
-            let hex: Vec<String> = chunk.iter().map(|b| format!("{b:02x}")).collect();
-            let text: String = chunk
-                .iter()
-                .map(|&b| {
-                    if b.is_ascii_graphic() || b == b' ' {
-                        b as char
-                    } else {
-                        '.'
-                    }
-                })
-                .collect();
-            format!("{:04x}  {:<23}  {text}", i * 8, hex.join(" "))
-        })
-        .collect();
-    if bytes.len() > MAX_BYTES {
-        lines.push(format!("… {} more bytes", bytes.len() - MAX_BYTES));
-    }
-    lines.join("\n")
-}
-
-/// `1234567` as `1,234,567`.
-pub fn grouped(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }

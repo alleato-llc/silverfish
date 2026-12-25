@@ -96,14 +96,8 @@ pub enum Confirm {
     Discard,
 }
 
-/// How a notice reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tone {
-    /// What happened.
-    Info,
-    /// What went wrong.
-    Error,
-}
+/// How a notice reads: rime's tones; silverfish uses `Info` and `Error`.
+pub use rime::widgets::Tone;
 
 /// Everything the window can be told.
 #[derive(Clone, Debug)]
