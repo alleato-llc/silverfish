@@ -15,6 +15,9 @@ name: Deploy site
 # salpa.yaml at the repo root. No raw aws-cli in this file; salpa shells it
 # internally, parameterized by salpa.yaml.
 #
+# Until the host exists and AWS_REGION below is set, the job is skipped, so a
+# push to main does not fail for want of somewhere to deploy to.
+#
 # Auth is short-lived OIDC credentials (the silverfish-github-deploy-role), no stored
 # keys. The CloudFront distribution is found at runtime by its alias (== the
 # bucket/domain), so no distribution id needs wiring here.
@@ -27,7 +30,7 @@ name: Deploy site
 #     `env:` block still gets echoed in its log preamble before the mask takes
 #     effect). Don't revert this to a variable.
 #
-# silverfish is a private repo, so the salpa ghcr package must grant it read access
+# The salpa ghcr package is private, so it must also grant this repo read access
 # (package settings -> Manage Actions access -> add alleato-llc/silverfish);
 # `packages: read` alone is not enough.
 on:
@@ -55,18 +58,19 @@ env:
 jobs:
   deploy:
     name: Deploy site (salpa)
+    if: vars.AWS_REGION != ''
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - uses: oras-project/setup-oras@v1
+      - uses: oras-project/setup-oras@v2
 
       - name: Fetch salpa
         run: |
@@ -77,7 +81,7 @@ jobs:
           sudo mv salpa-linux-amd64 /usr/local/bin/salpa
 
       - name: Configure deploy credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ secrets.AWS_SITE_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
